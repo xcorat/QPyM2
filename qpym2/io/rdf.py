@@ -1,11 +1,9 @@
-from qpym2.utils.logging import debug
-
 def read_rdf(fname, treename, defs=[], filters=[], add_friends=[]):
     """ Read a ROOT file and return the RDataFrame. Implements the branch
     definitions and filters.
 
     Args:
-        fname (str): path to the ROOT file.
+        fname (str or sequence): ROOT file path(s).
         treename (str): name of the tree.
         defs (list of (alias, def)): list of branch definitions.
         filters (list of string): list of filters. Default is None.
@@ -31,6 +29,12 @@ def read_rdf(fname, treename, defs=[], filters=[], add_friends=[]):
             tc.AddFriend(tcf)
 
         rdf = RDF(tc)
+    elif isinstance(fname, (list, tuple)):
+        tc = TChain(treename)
+        for path in fname:
+            if tc.Add(str(path)) == 0:
+                raise OSError(f"Could not add input ROOT file to TChain: {path}")
+        rdf = RDF(tc)
     else:
         rdf = RDF(treename, fname)
 
@@ -41,13 +45,14 @@ def read_rdf(fname, treename, defs=[], filters=[], add_friends=[]):
 
     return rdf
 
+
 def create_rdf(input_fname, input_treename, output_fname, output_treename,
                defs=[], filters=[] , transforms=[], output_cols=[], input_add_friends=[]):
     """ Create a ROOT file with the RDataFrame. Implements the branch
     definitions and filters.
 
     Args:
-        input_fname (str): path to the ROOT file.
+        input_fname (str or sequence): ROOT file path(s).
         input_treename (str): name of the tree.
         output_fname (str): path to the output ROOT file.
         output_treename (str): name of the output tree.
@@ -57,11 +62,17 @@ def create_rdf(input_fname, input_treename, output_fname, output_treename,
             tree. 
         input_add_friends (list of (fname, treename)): list of friend trees to be added.
             while reading the input. If fname is None, use the same file.
+
+    Returns:
+        int: number of events written to the output tree.
+
+    Errors from input construction, Snapshot, or output counting propagate to
+    the caller.
     """
-    try:
-        rdf = read_rdf(input_fname, input_treename, defs, filters, add_friends=input_add_friends)
-        out_rdf = rdf.Snapshot(output_treename, output_fname, output_cols)
-        n_final = out_rdf.Count().GetValue()
-        print(f"[staging] final events: {n_final}  -> {output_fname}")
-    except Exception as e:
-        debug("Error while creating the RDataFrame: {}".format(e))
+    rdf = read_rdf(
+        input_fname, input_treename, defs, filters, add_friends=input_add_friends
+    )
+    out_rdf = rdf.Snapshot(output_treename, output_fname, output_cols)
+    n_final = int(out_rdf.Count().GetValue())
+    print(f"[staging] final events: {n_final}  -> {output_fname}")
+    return n_final

@@ -1,7 +1,4 @@
-"""Preview the resolved v0.6 ROOT staging source/task plan.
-
-This phase intentionally plans tasks only. It never writes staged files.
-"""
+"""Plan and create the v0.6 ROOT staging files."""
 
 import argparse
 import json
@@ -12,13 +9,14 @@ from qpym2.cfg.config_builders import (
     validate_staging_coverage,
 )
 from qpym2.cfg.hydra_adapter import get_config
+from qpym2.io.staging_writer import execute_staging
 from qpym2.run.staging_plan import STAGING_ROLES, build_staging_tasks, staging_preview
 
 
 def parse_args(argv=None):
-    """Parse preview CLI arguments."""
+    """Parse staging preview and execution arguments."""
     parser = argparse.ArgumentParser(
-        description="Resolve and preview the ROOT staging plan without writing files."
+        description="Preview or create the configured ROOT staging files."
     )
     parser.add_argument("-e", "--environment", default="local")
     parser.add_argument("-a", "--analysis", default=None)
@@ -39,13 +37,22 @@ def parse_args(argv=None):
         nargs="+",
         choices=STAGING_ROLES,
         default=None,
-        help="Preview selected source roles (default: background MC, NDBD MC, and data).",
+        help="Select source roles (default: background MC, NDBD MC, and data).",
+    )
+    parser.add_argument(
+        "--execute",
+        action="store_true",
+        help="Write staging files; without this flag, only print the no-write preview.",
+    )
+    parser.add_argument(
+        "--overwrite",
+        action="store_true",
+        help="Explicitly rebuild existing outputs, including outputs with another contract.",
     )
     return parser.parse_args(argv)
 
 
-def create_preview(cfg, roles=None, model_key=None, additional_coverage_margin=0.0):
-    """Resolve the staging contract and all selected source tasks."""
+def _resolve_plan(cfg, roles=None, model_key=None, additional_coverage_margin=0.0):
     staging_cfg = build_staging_config(cfg)
     tasks = build_staging_tasks(
         staging_cfg=staging_cfg,
@@ -59,29 +66,35 @@ def create_preview(cfg, roles=None, model_key=None, additional_coverage_margin=0
         )
     elif additional_coverage_margin != 0.0:
         raise ValueError("--model-key is required when requesting additional coverage.")
+    return staging_cfg, tasks, preview
+
+
+def create_preview(cfg, roles=None, model_key=None, additional_coverage_margin=0.0):
+    """Resolve the staging contract and tasks without writing any files."""
+    _, _, preview = _resolve_plan(cfg, roles, model_key, additional_coverage_margin)
     return preview
 
 
 def main(argv=None):
-    """Print a no-write staging preview as JSON."""
+    """Print a no-write preview or execute the resolved staging tasks."""
     args = parse_args(argv)
+    if args.overwrite and not args.execute:
+        raise ValueError("--overwrite requires --execute.")
     cfg = get_config(
         environment=args.environment,
         staging=args.staging,
         analysis=args.analysis or args.environment,
     )
-    print(
-        json.dumps(
-            create_preview(
-                cfg,
-                roles=args.roles,
-                model_key=args.model_key,
-                additional_coverage_margin=args.additional_coverage_margin,
-            ),
-            indent=2,
-            sort_keys=True,
-        )
+    staging_cfg, tasks, preview = _resolve_plan(
+        cfg,
+        roles=args.roles,
+        model_key=args.model_key,
+        additional_coverage_margin=args.additional_coverage_margin,
     )
+    if args.execute:
+        preview["results"] = execute_staging(staging_cfg, tasks, args.overwrite)
+        preview["writes_performed"] = True
+    print(json.dumps(preview, indent=2, sort_keys=True))
 
 
 if __name__ == "__main__":
