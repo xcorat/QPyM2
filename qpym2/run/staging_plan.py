@@ -44,9 +44,6 @@ def _filters(staging_cfg: dict, source_cfg: dict) -> tuple[str, ...]:
 
 def build_staging_tasks(
     staging_cfg: dict,
-    mc_cfg: dict,
-    ndbd_cfg: dict,
-    data_cfg: dict,
     jags_fpath: str,
     include_roles: Optional[tuple[str, ...] | list[str]] = None,
     jags_reader: Optional[Callable] = None,
@@ -65,6 +62,7 @@ def build_staging_tasks(
 
     tasks = []
     output_dir = Path(staging_cfg["outpath"])
+    source_roles = staging_cfg["source_roles"]
 
     if "bkg_mc" in roles:
         if not jags_fpath:
@@ -84,7 +82,8 @@ def build_staging_tasks(
         if not filenames:
             raise ValueError(f"JAGS table contains no background MC sources: {jags_path}")
 
-        source_dir = Path(mc_cfg["inpath"])
+        role_cfg = source_roles["bkg_mc"]
+        source_dir = Path(role_cfg["inpath"])
         source_files = []
         for filename in filenames:
             if Path(filename).name != filename:
@@ -102,13 +101,14 @@ def build_staging_tasks(
                     sources=(filename,),
                     input_paths=(str(source_path),),
                     output_path=str(output_dir / filename),
-                    filters=_filters(staging_cfg, mc_cfg),
+                    filters=_filters(staging_cfg, role_cfg),
                 )
             )
 
     if "ndbd_mc" in roles:
-        source_dir = Path(ndbd_cfg["inpath"])
-        pattern = str(ndbd_cfg["fname"])
+        role_cfg = source_roles["ndbd_mc"]
+        source_dir = Path(role_cfg["inpath"])
+        pattern = str(role_cfg["pattern"])
         matches = sorted(path for path in source_dir.glob(pattern) if path.is_file())
         if not matches:
             raise FileNotFoundError(
@@ -121,14 +121,15 @@ def build_staging_tasks(
                 role="ndbd_mc",
                 sources=tuple(path.name for path in resolved_matches),
                 input_paths=tuple(str(path) for path in resolved_matches),
-                output_path=str(output_dir / str(ndbd_cfg["out_fname"])),
-                filters=_filters(staging_cfg, ndbd_cfg),
+                output_path=str(output_dir / str(role_cfg["out_fname"])),
+                filters=_filters(staging_cfg, role_cfg),
             )
         )
 
     if "data" in roles:
+        role_cfg = source_roles["data"]
         source_path = _require_file(
-            Path(data_cfg["inpath"]) / str(data_cfg["fname"]), "reduced data source"
+            Path(role_cfg["inpath"]) / str(role_cfg["fname"]), "reduced data source"
         )
         tasks.append(
             StagingTask(
@@ -136,8 +137,8 @@ def build_staging_tasks(
                 role="data",
                 sources=(source_path.name,),
                 input_paths=(str(source_path),),
-                output_path=str(output_dir / str(data_cfg["out_fname"])),
-                filters=_filters(staging_cfg, data_cfg),
+                output_path=str(output_dir / str(role_cfg["out_fname"])),
+                filters=_filters(staging_cfg, role_cfg),
             )
         )
 

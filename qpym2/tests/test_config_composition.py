@@ -10,6 +10,7 @@ from qpym2.cfg.config_builders import (
     get_staging_dir,
     get_fit_dir,
     get_model_storage_coords,
+    validate_staging_coverage,
     _get_model_key,
 )
 
@@ -33,6 +34,8 @@ def test_staging_config_decoupled_from_roi():
     assert staging_cfg['coverage']['min_detector_energy'] == 140
     assert staging_cfg['qroot']['tree_name'] == "outTree"
     assert staging_cfg['qroot']['channel_vars'] == ["Channel", "Multiplet[1]"]
+    assert staging_cfg['qroot']['dataset_var'] == "Dataset"
+    assert staging_cfg['qroot']['time_var'] == "Time"
     assert staging_cfg['source_roles']['ndbd_mc']['pattern'] == "0vbb_1M_*.root"
     assert staging_cfg['treename'] == "uvtree"
     assert staging_cfg['outpath'] == "/data/cuore/Analysis/MC/staging"
@@ -44,6 +47,16 @@ def test_staging_coverage_must_be_valid():
     cfg.staging.coverage.min_detector_energy = -1
     with pytest.raises(ValueError, match="finite non-negative"):
         build_staging_config(cfg)
+
+
+def test_staging_coverage_model_and_margin_compatibility():
+    cfg = get_config()
+    compatible = validate_staging_coverage(cfg, "tech_note_150")
+    assert compatible["required_raw_floor"] == 140
+    assert compatible["compatible"] is True
+
+    with pytest.raises(ValueError, match="required raw lower-detector floor"):
+        validate_staging_coverage(cfg, "tech_note_150", additional_margin=0.5)
 
 
 def test_build_input_config():

@@ -7,11 +7,9 @@ import argparse
 import json
 
 from qpym2.cfg.config_builders import (
-    build_data_config,
-    build_mc_config,
-    build_ndbd_config,
     build_staging_config,
     get_jags_path,
+    validate_staging_coverage,
 )
 from qpym2.cfg.hydra_adapter import get_config
 from qpym2.run.staging_plan import STAGING_ROLES, build_staging_tasks, staging_preview
@@ -26,6 +24,17 @@ def parse_args(argv=None):
     parser.add_argument("-a", "--analysis", default=None)
     parser.add_argument("--staging", default="default")
     parser.add_argument(
+        "--model-key",
+        default=None,
+        help="Optionally check stage coverage against a requested model threshold.",
+    )
+    parser.add_argument(
+        "--additional-coverage-margin",
+        type=float,
+        default=0.0,
+        help="Extra lower-detector coverage below the model's padded threshold, in keV.",
+    )
+    parser.add_argument(
         "--roles",
         nargs="+",
         choices=STAGING_ROLES,
@@ -35,18 +44,22 @@ def parse_args(argv=None):
     return parser.parse_args(argv)
 
 
-def create_preview(cfg, roles=None):
+def create_preview(cfg, roles=None, model_key=None, additional_coverage_margin=0.0):
     """Resolve the staging contract and all selected source tasks."""
     staging_cfg = build_staging_config(cfg)
     tasks = build_staging_tasks(
         staging_cfg=staging_cfg,
-        mc_cfg=build_mc_config(cfg),
-        ndbd_cfg=build_ndbd_config(cfg),
-        data_cfg=build_data_config(cfg, blinded=False),
         jags_fpath=get_jags_path(cfg),
         include_roles=roles,
     )
-    return staging_preview(staging_cfg, tasks)
+    preview = staging_preview(staging_cfg, tasks)
+    if model_key is not None:
+        preview["coverage_compatibility"] = validate_staging_coverage(
+            cfg, model_key, additional_margin=additional_coverage_margin
+        )
+    elif additional_coverage_margin != 0.0:
+        raise ValueError("--model-key is required when requesting additional coverage.")
+    return preview
 
 
 def main(argv=None):
@@ -57,7 +70,18 @@ def main(argv=None):
         staging=args.staging,
         analysis=args.analysis or args.environment,
     )
-    print(json.dumps(create_preview(cfg, roles=args.roles), indent=2, sort_keys=True))
+    print(
+        json.dumps(
+            create_preview(
+                cfg,
+                roles=args.roles,
+                model_key=args.model_key,
+                additional_coverage_margin=args.additional_coverage_margin,
+            ),
+            indent=2,
+            sort_keys=True,
+        )
+    )
 
 
 if __name__ == "__main__":

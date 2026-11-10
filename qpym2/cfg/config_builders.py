@@ -81,6 +81,22 @@ def _merge_cuts(*cuts: Optional[str]) -> str:
     return ' && '.join(merged)
 
 
+def _source_extra_cuts(cfg: DictConfig, role: str) -> str:
+    """Resolve the source-role cuts historically returned by staging builders."""
+    analysis_cuts = getattr(cfg, 'analysis_cuts', None)
+    multiplicity_cut = (
+        analysis_cuts.get('multiplicity', 'Multiplicity == 2')
+        if analysis_cuts is not None else 'Multiplicity == 2'
+    )
+    cuts_cfg = getattr(cfg, 'cuts', None)
+    base_cuts = cuts_cfg.get('base_cuts', 'true') if cuts_cfg is not None else 'true'
+    if role == 'data':
+        role_cuts = cuts_cfg.get('data_cuts') if cuts_cfg is not None else None
+    else:
+        role_cuts = cuts_cfg.get('mc_cuts') if cuts_cfg is not None else None
+    return _merge_cuts(multiplicity_cut, base_cuts, role_cuts)
+
+
 def build_staging_config(cfg: DictConfig, model_key: Optional[str] = None) -> Dict[str, Any]:
     """
     Build staging output configuration dict from Hydra config.
@@ -115,7 +131,15 @@ def build_staging_config(cfg: DictConfig, model_key: Optional[str] = None) -> Di
     channel_vars = list(qroot.channel_vars)
     if len(channel_vars) != 2:
         raise ValueError("qroot.channel_vars must contain exactly two branch names.")
-    branch_names = [energy_var, esum_var, *(str(name) for name in channel_vars)]
+    dataset_var = str(getattr(qroot, 'dataset_var', 'Dataset'))
+    time_var = str(getattr(qroot, 'time_var', 'Time'))
+    branch_names = [
+        energy_var,
+        esum_var,
+        *(str(name) for name in channel_vars),
+        dataset_var,
+        time_var,
+    ]
     if any(not name.strip() for name in branch_names):
         raise ValueError("QROOT input branch names must be non-empty strings.")
 
@@ -163,12 +187,14 @@ def build_staging_config(cfg: DictConfig, model_key: Optional[str] = None) -> Di
             'discovery': 'jags_table',
             'inpath': bkg_inpath,
             'output': 'source_named',
+            'extra_cuts': _source_extra_cuts(cfg, 'bkg_mc'),
         },
         'ndbd_mc': {
             'discovery': 'glob',
             'pattern': str(ndbd.pattern),
             'inpath': ndbd_inpath,
             'out_fname': str(ndbd.out_fname),
+            'extra_cuts': _source_extra_cuts(cfg, 'ndbd_mc'),
         },
         'data': {
             'discovery': 'configured_file',
@@ -176,6 +202,7 @@ def build_staging_config(cfg: DictConfig, model_key: Optional[str] = None) -> Di
             'inpath': data_inpath,
             'out_fname': str(data.out_fname),
             'out_blinded_fname': str(data.out_blinded_fname),
+            'extra_cuts': _source_extra_cuts(cfg, 'data'),
         },
     }
     qroot_branches = {
@@ -183,8 +210,8 @@ def build_staging_config(cfg: DictConfig, model_key: Optional[str] = None) -> Di
         'energy_var': energy_var,
         'esum_var': esum_var,
         'channel_vars': channel_vars,
-        'dataset_var': str(getattr(qroot, 'dataset_var', 'Dataset')),
-        'time_var': str(getattr(qroot, 'time_var', 'Time')),
+        'dataset_var': dataset_var,
+        'time_var': time_var,
     }
 
     return {
@@ -209,6 +236,53 @@ def build_staging_config(cfg: DictConfig, model_key: Optional[str] = None) -> Di
     }
 
 
+def validate_staging_coverage(
+    cfg: DictConfig,
+    model_key: str,
+    additional_margin: float = 0.0,
+) -> Dict[str, Any]:
+    """Check that staging retains the model's padded threshold region.
+
+    ``additional_margin`` is an optional extra lower-detector margin in keV
+    requested by a systematic beyond the model's configured shift padding.
+    The check is deliberately opt-in: staging configuration itself remains
+    independent of model selection.
+    """
+    resolved_key = _get_model_key(cfg, model_key)
+    model = cfg.models[resolved_key]
+    threshold = float(model.roi.threshold)
+    padding = float(getattr(model.roi, 'shift_padding', 0.0))
+    if not math.isfinite(threshold) or not math.isfinite(padding) or padding < 0:
+        raise ValueError(f"Model '{resolved_key}' has invalid threshold or shift_padding values.")
+    try:
+        additional_margin = float(additional_margin)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("additional_margin must be a finite non-negative number.") from exc
+    if not math.isfinite(additional_margin) or additional_margin < 0:
+        raise ValueError("additional_margin must be a finite non-negative number.")
+
+    required_raw_floor = threshold - padding - additional_margin
+    stage_cfg = build_staging_config(cfg)
+    stage_floor = stage_cfg['coverage']['min_detector_energy']
+    if stage_floor > required_raw_floor:
+        raise ValueError(
+            f"Staging coverage ({stage_floor:g} keV) is too high for model "
+            f"'{resolved_key}' with additional coverage margin {additional_margin:g} keV: "
+            f"the required raw lower-detector floor is <= {required_raw_floor:.6g} keV. "
+            "Lower staging.coverage.min_detector_energy and bump staging.version."
+        )
+
+    return {
+        'model_key': resolved_key,
+        'model_threshold': threshold,
+        'shift_padding': padding,
+        'additional_margin': additional_margin,
+        'required_raw_floor': required_raw_floor,
+        'staging_floor': stage_floor,
+        'compatible': True,
+    }
+
+
 def build_mc_config(cfg: DictConfig) -> Dict[str, Any]:
     """
     Build background MC configuration dict from Hydra config.
@@ -219,13 +293,6 @@ def build_mc_config(cfg: DictConfig) -> Dict[str, Any]:
     Returns:
         Dict with keys: inpath, treename, evar, esum_var, ch1, ch2, ds, t, extra_cuts
     """
-    multiplicity_cut = (
-        cfg.analysis_cuts.get('multiplicity', 'Multiplicity == 2')
-        if hasattr(cfg, 'analysis_cuts') else 'Multiplicity == 2'
-    )
-    base_cuts = cfg.cuts.get('base_cuts', 'true') if hasattr(cfg, 'cuts') else 'true'
-    mc_cuts = cfg.cuts.get('mc_cuts', None) if hasattr(cfg, 'cuts') else None
-
     input_root_key = getattr(getattr(cfg, 'staging', None), 'staging_input_root', 'cuore_data_root')
     raw_inpath = cfg.infrastructure.directories.bkg_mc_dir
     qroot = getattr(cfg, 'qroot', None) or getattr(cfg.staging, 'qroot', None)
@@ -239,7 +306,7 @@ def build_mc_config(cfg: DictConfig) -> Dict[str, Any]:
         'ch2': qroot.channel_vars[1],
         'ds': getattr(qroot, 'dataset_var', 'Dataset'),
         't': getattr(qroot, 'time_var', 'Time'),
-        'extra_cuts': _merge_cuts(multiplicity_cut, base_cuts, mc_cuts)
+        'extra_cuts': _source_extra_cuts(cfg, 'bkg_mc')
     }
 
 
@@ -259,13 +326,6 @@ def build_ndbd_config(cfg: DictConfig, model_key: Optional[str] = None) -> Dict[
         Dict with keys: inpath, fname, out_fname, treename, evar, esum_var,
                        ch1, ch2, ds, t, extra_cuts
     """
-    multiplicity_cut = (
-        cfg.analysis_cuts.get('multiplicity', 'Multiplicity == 2')
-        if hasattr(cfg, 'analysis_cuts') else 'Multiplicity == 2'
-    )
-    base_cuts = cfg.cuts.get('base_cuts', 'true') if hasattr(cfg, 'cuts') else 'true'
-    mc_cuts = cfg.cuts.get('mc_cuts', None) if hasattr(cfg, 'cuts') else None
-
     ndbd = cfg.staging.sources.ndbd_mc
     input_root_key = getattr(getattr(cfg, 'staging', None), 'staging_input_root', 'cuore_data_root')
     raw_inpath = cfg.infrastructure.directories.ndbd_mc_dir
@@ -282,7 +342,7 @@ def build_ndbd_config(cfg: DictConfig, model_key: Optional[str] = None) -> Dict[
         'ch2': qroot.channel_vars[1],
         'ds': getattr(qroot, 'dataset_var', 'Dataset'),
         't': getattr(qroot, 'time_var', 'Time'),
-        'extra_cuts': _merge_cuts(multiplicity_cut, base_cuts, mc_cuts)
+        'extra_cuts': _source_extra_cuts(cfg, 'ndbd_mc')
     }
 
 
@@ -303,13 +363,6 @@ def build_data_config(
         Dict with keys: inpath, fname, out_fname, treename, evar, esum_var,
                        ch1, ch2, ds, t, extra_cuts
     """
-    multiplicity_cut = (
-        cfg.analysis_cuts.get('multiplicity', 'Multiplicity == 2')
-        if hasattr(cfg, 'analysis_cuts') else 'Multiplicity == 2'
-    )
-    base_cuts = cfg.cuts.get('base_cuts', 'true') if hasattr(cfg, 'cuts') else 'true'
-    data_cuts = cfg.cuts.get('data_cuts', None) if hasattr(cfg, 'cuts') else None
-
     s_data = cfg.staging.sources.data
     input_root_key = getattr(getattr(cfg, 'staging', None), 'staging_input_root', 'cuore_data_root')
     raw_inpath = cfg.infrastructure.directories.bm_dir
@@ -329,7 +382,7 @@ def build_data_config(
         'ch2': qroot.channel_vars[1],
         'ds': getattr(qroot, 'dataset_var', 'Dataset'),
         't': getattr(qroot, 'time_var', 'Time'),
-        'extra_cuts': _merge_cuts(multiplicity_cut, base_cuts, data_cuts)
+        'extra_cuts': _source_extra_cuts(cfg, 'data')
     }
 
 

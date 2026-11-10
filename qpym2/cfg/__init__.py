@@ -23,6 +23,7 @@ from .hydra_adapter import (
 )
 from .config_builders import (
     build_staging_config,
+    validate_staging_coverage,
     build_input_config,
     build_mc_config,
     build_ndbd_config,
@@ -59,6 +60,7 @@ __all__ = [
     "get_cuore_data_root",
     "get_repo_root",
     "build_staging_config",
+    "validate_staging_coverage",
     "build_input_config",
     "build_mc_config",
     "build_ndbd_config",
