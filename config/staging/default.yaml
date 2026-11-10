@@ -4,8 +4,12 @@
 # Physical machine roots live in the environment tier.
 
 staging:
-  version: 1
+  version: 2
   staging_input_root: "cuore_data_root"
+  coverage:
+    # Lowest lower-detector energy retained in shared staging (150 keV model
+    # threshold minus its 10 keV shift padding; review before production use).
+    min_detector_energy: 140
   cuts:
     base: "true"
     multiplicity: "Multiplicity == 2"
@@ -26,5 +30,7 @@ qroot:
   energy_var: "Energy"
   esum_var: "TotalEnergy"
   channel_vars: ["Channel", "Multiplet[1]"]
+  dataset_var: "Dataset"
+  time_var: "Time"
   output_tree_name: "uvtree"
   output_columns: ["u0", "v0", "ch1", "ch2", "ds", "t"]

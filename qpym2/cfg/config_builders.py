@@ -95,7 +95,8 @@ def build_staging_config(cfg: DictConfig, model_key: Optional[str] = None) -> Di
         model_key: Kept for signature compatibility; unused for staging.
 
     Returns:
-        Dict with keys: outpath, treename, out_cols, cuts
+        Resolved staging contract, including its input branches, coverage
+        filter, source roles, and established output paths.
     """
     s_cuts = cfg.staging.cuts
     cuts = _merge_cuts(
@@ -109,13 +110,102 @@ def build_staging_config(cfg: DictConfig, model_key: Optional[str] = None) -> Di
     if qroot is None:
         raise ValueError("No qroot definition found in cfg or cfg.staging.")
 
+    energy_var = str(qroot.energy_var)
+    esum_var = str(qroot.esum_var)
+    channel_vars = list(qroot.channel_vars)
+    if len(channel_vars) != 2:
+        raise ValueError("qroot.channel_vars must contain exactly two branch names.")
+    branch_names = [energy_var, esum_var, *(str(name) for name in channel_vars)]
+    if any(not name.strip() for name in branch_names):
+        raise ValueError("QROOT input branch names must be non-empty strings.")
+
+    coverage = getattr(cfg.staging, 'coverage', None)
+    min_detector_energy = getattr(coverage, 'min_detector_energy', None)
+    if min_detector_energy is None:
+        raise ValueError(
+            "Missing staging.coverage.min_detector_energy; configure the lowest "
+            "lower-detector energy retained by staging."
+        )
+    try:
+        min_detector_energy = float(min_detector_energy)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(
+            "staging.coverage.min_detector_energy must be a finite non-negative number."
+        ) from exc
+    if not math.isfinite(min_detector_energy) or min_detector_energy < 0:
+        raise ValueError(
+            "staging.coverage.min_detector_energy must be a finite non-negative number."
+        )
+
+    energy_order_cut = f"{energy_var} > {esum_var}/2"
+    coverage_cut = f"({esum_var} - {energy_var}) > {min_detector_energy:g}"
+    cuts = _merge_cuts(cuts, energy_order_cut, coverage_cut)
     raw_outpath = cfg.infrastructure.output_paths.staging_dir
+    outpath = resolve_data_path(cfg, raw_outpath)
+
+    source_root_key = getattr(cfg.staging, 'staging_input_root', 'cuore_data_root')
+    bkg = cfg.staging.sources.bkg_mc
+    ndbd = cfg.staging.sources.ndbd_mc
+    data = cfg.staging.sources.data
+    bkg_inpath = resolve_data_path(
+        cfg, cfg.infrastructure.directories.bkg_mc_dir, root_key=source_root_key
+    )
+    ndbd_inpath = resolve_data_path(
+        cfg, cfg.infrastructure.directories.ndbd_mc_dir, root_key=source_root_key
+    )
+    data_inpath = resolve_data_path(
+        cfg, cfg.infrastructure.directories.bm_dir, root_key=source_root_key
+    )
+    data_fname = str(cfg.infrastructure.data_files.reduced_data)
+
+    source_roles = {
+        'bkg_mc': {
+            'discovery': 'jags_table',
+            'inpath': bkg_inpath,
+            'output': 'source_named',
+        },
+        'ndbd_mc': {
+            'discovery': 'glob',
+            'pattern': str(ndbd.pattern),
+            'inpath': ndbd_inpath,
+            'out_fname': str(ndbd.out_fname),
+        },
+        'data': {
+            'discovery': 'configured_file',
+            'fname': data_fname,
+            'inpath': data_inpath,
+            'out_fname': str(data.out_fname),
+            'out_blinded_fname': str(data.out_blinded_fname),
+        },
+    }
+    qroot_branches = {
+        'tree_name': str(qroot.tree_name),
+        'energy_var': energy_var,
+        'esum_var': esum_var,
+        'channel_vars': channel_vars,
+        'dataset_var': str(getattr(qroot, 'dataset_var', 'Dataset')),
+        'time_var': str(getattr(qroot, 'time_var', 'Time')),
+    }
 
     return {
-        'outpath': resolve_data_path(cfg, raw_outpath),
+        'version': int(cfg.staging.version),
+        'outpath': outpath,
         'treename': qroot.output_tree_name,
         'out_cols': list(qroot.output_columns),
-        'cuts': cuts
+        'cuts': cuts,
+        'coverage': {
+            'min_detector_energy': min_detector_energy,
+            'energy_order_cut': energy_order_cut,
+            'cut': coverage_cut,
+        },
+        'qroot': qroot_branches,
+        'source_roles': source_roles,
+        'output_paths': {
+            'bkg_mc_dir': outpath,
+            'ndbd_mc': str(Path(outpath) / str(ndbd.out_fname)),
+            'data': str(Path(outpath) / str(data.out_fname)),
+            'data_blinded': str(Path(outpath) / str(data.out_blinded_fname)),
+        },
     }
 
 
@@ -147,8 +237,8 @@ def build_mc_config(cfg: DictConfig) -> Dict[str, Any]:
         'esum_var': qroot.esum_var,
         'ch1': qroot.channel_vars[0],
         'ch2': qroot.channel_vars[1],
-        'ds': 'Dataset',
-        't': 'Time',
+        'ds': getattr(qroot, 'dataset_var', 'Dataset'),
+        't': getattr(qroot, 'time_var', 'Time'),
         'extra_cuts': _merge_cuts(multiplicity_cut, base_cuts, mc_cuts)
     }
 
@@ -190,8 +280,8 @@ def build_ndbd_config(cfg: DictConfig, model_key: Optional[str] = None) -> Dict[
         'esum_var': qroot.esum_var,
         'ch1': qroot.channel_vars[0],
         'ch2': qroot.channel_vars[1],
-        'ds': 'Dataset',
-        't': 'Time',
+        'ds': getattr(qroot, 'dataset_var', 'Dataset'),
+        't': getattr(qroot, 'time_var', 'Time'),
         'extra_cuts': _merge_cuts(multiplicity_cut, base_cuts, mc_cuts)
     }
 
@@ -237,8 +327,8 @@ def build_data_config(
         'esum_var': qroot.esum_var,
         'ch1': qroot.channel_vars[0],
         'ch2': qroot.channel_vars[1],
-        'ds': 'Dataset',
-        't': 'Time',
+        'ds': getattr(qroot, 'dataset_var', 'Dataset'),
+        't': getattr(qroot, 'time_var', 'Time'),
         'extra_cuts': _merge_cuts(multiplicity_cut, base_cuts, data_cuts)
     }
 

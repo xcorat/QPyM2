@@ -28,8 +28,22 @@ def test_staging_config_decoupled_from_roi():
     cfg = get_config()
     staging_cfg = build_staging_config(cfg)
     assert "TotalEnergy >= 2390 && TotalEnergy <= 2570" in staging_cfg['cuts']
+    assert "Energy > TotalEnergy/2" in staging_cfg['cuts']
+    assert "(TotalEnergy - Energy) > 140" in staging_cfg['cuts']
+    assert staging_cfg['coverage']['min_detector_energy'] == 140
+    assert staging_cfg['qroot']['tree_name'] == "outTree"
+    assert staging_cfg['qroot']['channel_vars'] == ["Channel", "Multiplet[1]"]
+    assert staging_cfg['source_roles']['ndbd_mc']['pattern'] == "0vbb_1M_*.root"
     assert staging_cfg['treename'] == "uvtree"
     assert staging_cfg['outpath'] == "/data/cuore/Analysis/MC/staging"
+    assert staging_cfg['output_paths']['ndbd_mc'].endswith("/ndbd.root")
+
+
+def test_staging_coverage_must_be_valid():
+    cfg = get_config()
+    cfg.staging.coverage.min_detector_energy = -1
+    with pytest.raises(ValueError, match="finite non-negative"):
+        build_staging_config(cfg)
 
 
 def test_build_input_config():

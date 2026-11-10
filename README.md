@@ -16,9 +16,21 @@ raw ROOT ─► staging ROOT ─► input.h5 ─► fit.nc/.h5 ─► systematic
 - Package: `qpym2/` (Python). Config: Hydra + OmegaConf. CLIs: `argparse`.
 - HPC: NERSC Perlmutter via `scripts/slurm/*.slurm` + `scripts/run_job.sh`.
 
+## Installation
+
+On NERSC Perlmutter, create and install the environment from the repository root:
+
+```bash
+module load python
+conda create --prefix /global/u2/x/xcorat/Software/conda/v06 python=3.11 pip
+conda activate /global/u2/x/xcorat/Software/conda/v06
+python -m pip install -e ".[test]"
+```
+
 ## Setup
 
-Activate the environment (managed via micromamba in `/data/cuore/conda`):
+Activate the environment with `activate.sh` (NERSC uses the `v06` prefix above;
+other environments use the local micromamba setup):
 
 ```bash
 source activate.sh
