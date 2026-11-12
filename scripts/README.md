@@ -2,6 +2,27 @@
 
 Minimal NERSC submission helpers for v0.6 staging.
 
+## Initialize a data directory
+
+Create a data directory with only the selected config files and an empty
+`studies/` folder. The environment's data root is set to the new directory;
+relative raw-input/JAGS paths retain their original environment-root location.
+Output folders such as `staging/`, `fits/`, and `fit_data/` are created by the
+run scripts when needed.
+
+```bash
+bash scripts/setup_data_dir.sh -e nersc -a base /path/to/m2-data
+cd /path/to/m2-data
+python -m qpym2.run.run_create_staging -e nersc -a base
+```
+
+Options `-e/--environment`, `-a/--analysis`, `-s/--staging`, and
+`-m/--models` select config tiers. The data directory positional argument is
+required; pass `.` explicitly to initialize the current directory. Existing
+matching files are left untouched unless `--force` is supplied. Use
+`--with-examples` to copy the repository's example `study.yaml` files into
+`studies/`.
+
 ## Staging
 
 Preview locally (no writes):

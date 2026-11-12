@@ -38,6 +38,23 @@ source activate.sh
 
 See [`docs/setup.md`](docs/setup.md) for details and validation steps.
 
+## Data directory
+
+Initialize a data directory with the selected environment and analysis
+configuration, then run the pipeline from that directory. The data directory
+argument is required; use `.` explicitly to initialize the current directory.
+Output folders such as `staging/` and `fit_data/` are created by the run scripts
+when needed.
+
+```bash
+bash scripts/setup_data_dir.sh -e nersc -a base /path/to/m2-data
+cd /path/to/m2-data
+python -m qpym2.run.run_create_staging -e nersc -a base
+```
+
+See [`scripts/README.md`](scripts/README.md) for all setup options, including
+copying example study configurations.
+
 ## Quickstart
 
 ```bash
