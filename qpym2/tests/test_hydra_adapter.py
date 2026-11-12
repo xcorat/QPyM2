@@ -23,7 +23,7 @@ def test_get_config_defaults():
     cfg = get_config()
     assert cfg.pipeline.version == "0.6.0"
     assert "tech_note_200" in cfg.models
-    assert cfg.staging.version == 1
+    assert cfg.staging.version == 3
     assert "TotalEnergy >= 2390 && TotalEnergy <= 2570" in cfg.staging.cuts.broad_preselection
 
 

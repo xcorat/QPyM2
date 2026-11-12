@@ -4,7 +4,7 @@
 # Physical machine roots live in the environment tier.
 
 staging:
-  version: 2
+  version: 3
   staging_input_root: "cuore_data_root"
   coverage:
     # Lowest lower-detector energy retained in shared staging (150 keV model
@@ -13,7 +13,6 @@ staging:
   cuts:
     base: "true"
     multiplicity: "Multiplicity == 2"
-    data_quality: "PCA && Validation && cutsTree.Included && cutsTree.FullMultiplet"
     broad_preselection: "TotalEnergy >= 2390 && TotalEnergy <= 2570"
   sources:
     bkg_mc:

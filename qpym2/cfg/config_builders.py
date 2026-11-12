@@ -118,7 +118,6 @@ def build_staging_config(cfg: DictConfig, model_key: Optional[str] = None) -> Di
     cuts = _merge_cuts(
         s_cuts.get('base'),
         s_cuts.get('multiplicity'),
-        s_cuts.get('data_quality'),
         s_cuts.get('broad_preselection'),
     )
 

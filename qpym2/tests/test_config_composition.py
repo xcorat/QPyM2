@@ -42,6 +42,24 @@ def test_staging_config_decoupled_from_roi():
     assert staging_cfg['output_paths']['ndbd_mc'].endswith("/ndbd.root")
 
 
+def test_staging_role_cuts_are_not_shared():
+    cfg = get_config()
+    data_cut = "DATA_ROLE_SELECTION"
+    mc_cut = "MC_ROLE_SELECTION"
+    cfg.cuts.data_cuts = data_cut
+    cfg.cuts.mc_cuts = mc_cut
+
+    staging_cfg = build_staging_config(cfg)
+
+    assert data_cut not in staging_cfg['cuts']
+    assert mc_cut not in staging_cfg['cuts']
+    assert data_cut in staging_cfg['source_roles']['data']['extra_cuts']
+    assert mc_cut not in staging_cfg['source_roles']['data']['extra_cuts']
+    for role in ('bkg_mc', 'ndbd_mc'):
+        assert mc_cut in staging_cfg['source_roles'][role]['extra_cuts']
+        assert data_cut not in staging_cfg['source_roles'][role]['extra_cuts']
+
+
 def test_staging_coverage_must_be_valid():
     cfg = get_config()
     cfg.staging.coverage.min_detector_energy = -1
