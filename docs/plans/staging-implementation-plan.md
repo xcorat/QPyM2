@@ -132,6 +132,13 @@ for both interactive and staging-job execution.
   single parent-side collector); do not let parallel workers append to or
   overwrite one shared manifest. Keep manifests additive: do not require
   downstream consumers to read them in this phase.
+- Record a stable transformation identifier (currently
+  `qroot_m2_to_uvtree_v1`) in the contract metadata and preview. The identifier
+  participates in contract comparison; transformation expressions do not need
+  a separate hash. Change the identifier when staging transformation semantics
+  change, and bump `staging.version` when that change affects staged data so
+  downstream input hashes are invalidated. Record the git commit and
+  dirty-working-tree flag as provenance, not as transformation identity.
 - Preserve the current explicit overwrite behavior only if requested. Never
   silently replace an output produced under a different contract; require a
   contract-version change or explicit rebuild and report what will be replaced.

@@ -1,5 +1,6 @@
 import pytest
 
+from qpym2.io.staging_contract import STAGING_TRANSFORMATION_ID
 from qpym2.run.staging_plan import build_staging_tasks, staging_preview
 
 
@@ -77,6 +78,7 @@ def test_build_staging_tasks_expands_sources_deterministically(tmp_path):
 
     preview = staging_preview(staging_cfg, tasks)
     assert preview["writes_performed"] is False
+    assert preview["transformations"] == [STAGING_TRANSFORMATION_ID]
     assert len(preview["tasks"]) == 4
     assert not (tmp_path / "staging").exists()
 

@@ -4,6 +4,8 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Callable, Optional
 
+from qpym2.io.staging_contract import STAGING_TRANSFORMATION_ID
+
 
 STAGING_ROLES = ("bkg_mc", "ndbd_mc", "data")
 
@@ -152,6 +154,7 @@ def staging_preview(staging_cfg: dict, tasks: list[StagingTask]) -> dict:
     """Build the no-write preview payload for resolved staging tasks."""
     return {
         "contract_version": staging_cfg["version"],
+        "transformations": [STAGING_TRANSFORMATION_ID],
         "coverage": staging_cfg["coverage"],
         "common_filter": staging_cfg["cuts"],
         "input_tree": staging_cfg["qroot"],

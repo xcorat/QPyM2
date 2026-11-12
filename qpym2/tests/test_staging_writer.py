@@ -103,6 +103,9 @@ def test_stage_writes_and_validates_root_output(tmp_path):
     assert result["output"]["input_count"] == 3
     assert result["output"]["selected_count"] == 1
     assert result["output"]["output_count"] == 1
+    assert result["contract"]["transformations"] == [
+        staging_writer.STAGING_TRANSFORMATION_ID
+    ]
     assert [branch["name"] for branch in result["output"]["schema"]] == [
         "u0",
         "v0",
@@ -290,6 +293,40 @@ def _mock_input_metadata(monkeypatch):
             "entries": 3,
         },
     )
+
+
+def test_contract_changes_when_transformation_id_changes(monkeypatch, tmp_path):
+    source = tmp_path / "raw.root"
+    output = tmp_path / "staging" / "data.root"
+    staging_cfg = _config(output.parent)
+    task = _task(source, output)
+
+    original_contract = staging_writer._contract(staging_cfg, task)
+    monkeypatch.setattr(
+        staging_writer, "STAGING_TRANSFORMATION_ID", "qroot_m2_to_uvtree_v2"
+    )
+
+    updated_contract = staging_writer._contract(staging_cfg, task)
+
+    assert original_contract != updated_contract
+    assert updated_contract["transformations"] == ["qroot_m2_to_uvtree_v2"]
+
+
+def test_legacy_manifest_is_reported_as_different_contract(tmp_path, capsys):
+    output = tmp_path / "staging" / "data.root"
+    output.parent.mkdir()
+    output.write_bytes(b"existing staged output")
+    manifest_path = Path(f"{output}.staging.json")
+    manifest_path.write_text(json.dumps({"contract": {"version": 7}}))
+    task = _task(tmp_path / "raw.root", output)
+    contract = {
+        "version": 7,
+        "transformations": [staging_writer.STAGING_TRANSFORMATION_ID],
+    }
+
+    staging_writer._check_destination(task, contract, overwrite=True)
+
+    assert "different or unreadable contract" in capsys.readouterr().out
 
 
 def test_snapshot_failure_does_not_publish_or_leave_temporary_files(

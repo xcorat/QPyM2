@@ -8,6 +8,7 @@ import subprocess
 import uuid
 
 from qpym2.io.rdf import create_rdf
+from qpym2.io.staging_contract import STAGING_TRANSFORMATION_ID
 
 
 def _required_branches(staging_cfg):
@@ -57,6 +58,7 @@ def _input_info(path, tree_name, required_branches):
 def _contract(staging_cfg, task):
     return {
         "version": staging_cfg["version"],
+        "transformations": [STAGING_TRANSFORMATION_ID],
         "input_tree": staging_cfg["qroot"]["tree_name"],
         "input_branches": _required_branches(staging_cfg),
         "output_tree": staging_cfg["treename"],
