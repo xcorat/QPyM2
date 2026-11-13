@@ -30,6 +30,8 @@ studies/**
 notebooks/*
 !notebooks/marimo/
 !notebooks/marimo/**
+!notebooks/jupyter/
+!notebooks/jupyter/**
 notebooks/marimo/__marimo__/
 notebooks/marimo/__pycache__/
 tmp/
@@ -50,4 +52,3 @@ skills-lock.json
 # Backups and saves etc
 *.bak
 *.old
-

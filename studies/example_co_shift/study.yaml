@@ -1,7 +1,7 @@
 study:
   name: example_co_shift
-  type: syst
-  description: "Co-60 energy shift validation study across [0.0, 0.8, 1.0, 1.2] keV"
+  type: co_shift_marginalization
+  description: "Co-60 energy shift marginalization across the supported shift grid"
 
 defaults:
   environment: local
@@ -18,11 +18,11 @@ reference:
   blinded: false
 
 sweep:
-  co_shift: [0.0, 0.8, 1.0, 1.2]
+  # Mirror qpym2.cfg.params_grid.ALL_CO_SHIFTS for this full-grid study.
+  co_shift: [0.0, 0.3, 0.5, 0.8, 1.0, 1.2, 1.5, 1.8, 2.0]
 
-syst:
-  category: co_shift
+co_shift_marginalization:
   reference_co_shift: 1.0
-  bias_calibration: "studies/example_bias_study/bias_calibration.json"
   estimator: mode
   lp_var: pik
+  bias_correction: false

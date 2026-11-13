@@ -9,6 +9,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 
+from qpym2.cfg.config_builders import get_fit_data_dir
 from qpym2.fit.bias import apply_bias_correction
 from qpym2.plotting.syst_posterior import plot_multi_posterior_overlay, plot_posterior_comparison
 from qpym2.storage import fits as storage_fits
@@ -140,9 +141,7 @@ def check_syst_co_shift(study: Any) -> pd.DataFrame:
     for p in study.points:
         try:
             coords, _, _, _ = storage_fits.resolve_storage_coords(study.cfg, model_key=p.model_key)
-            fit_data_root = study.cfg.infrastructure.output_paths.get(
-                "fit_data_dir", study.cfg.infrastructure.data_root + "/fit_data"
-            )
+            fit_data_root = get_fit_data_dir(study.cfg)
             param_dir = storage_paths.get_parameter_dir(
                 fit_data_root=fit_data_root,
                 roi=coords["roi"],
