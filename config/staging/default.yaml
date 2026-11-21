@@ -6,14 +6,14 @@
 staging:
   version: 3
   staging_input_root: "cuore_data_root"
-  coverage:
-    # Lowest lower-detector energy retained in shared staging (150 keV model
-    # threshold minus its 10 keV shift padding; review before production use).
-    min_detector_energy: 140
+  roi:
+    esum_min: 2400
+    esum_max: 2570
+    threshold: 150
+    shift_padding: 10
   cuts:
     base: "true"
     multiplicity: "Multiplicity == 2"
-    broad_preselection: "TotalEnergy >= 2390 && TotalEnergy <= 2570"
   sources:
     bkg_mc:
       pattern: "*.root"

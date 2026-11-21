@@ -115,11 +115,6 @@ def build_staging_config(cfg: DictConfig, model_key: Optional[str] = None) -> Di
         filter, source roles, and established output paths.
     """
     s_cuts = cfg.staging.cuts
-    cuts = _merge_cuts(
-        s_cuts.get('base'),
-        s_cuts.get('multiplicity'),
-        s_cuts.get('broad_preselection'),
-    )
 
     qroot = getattr(cfg, 'qroot', None) or getattr(cfg.staging, 'qroot', None)
     if qroot is None:
@@ -142,23 +137,42 @@ def build_staging_config(cfg: DictConfig, model_key: Optional[str] = None) -> Di
     if any(not name.strip() for name in branch_names):
         raise ValueError("QROOT input branch names must be non-empty strings.")
 
-    coverage = getattr(cfg.staging, 'coverage', None)
-    min_detector_energy = getattr(coverage, 'min_detector_energy', None)
-    if min_detector_energy is None:
+    roi = getattr(cfg.staging, 'roi', None)
+    if roi is None:
+        raise ValueError("Missing staging.roi; configure esum_min, esum_max, threshold, and shift_padding.")
+
+    def _finite_non_neg(val: Any, name: str) -> float:
+        if val is None:
+            raise ValueError(f"Missing {name}.")
+        try:
+            fval = float(val)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"{name} must be a finite non-negative number.") from exc
+        if not math.isfinite(fval) or fval < 0:
+            raise ValueError(f"{name} must be a finite non-negative number.")
+        return fval
+
+    esum_min = _finite_non_neg(getattr(roi, 'esum_min', None), "staging.roi.esum_min")
+    esum_max = _finite_non_neg(getattr(roi, 'esum_max', None), "staging.roi.esum_max")
+    if esum_max <= esum_min:
+        raise ValueError("staging.roi.esum_max must be greater than staging.roi.esum_min.")
+    threshold = _finite_non_neg(getattr(roi, 'threshold', None), "staging.roi.threshold")
+    shift_padding = _finite_non_neg(getattr(roi, 'shift_padding', 0.0), "staging.roi.shift_padding")
+    min_detector_energy = threshold - shift_padding
+    if min_detector_energy < 0:
         raise ValueError(
-            "Missing staging.coverage.min_detector_energy; configure the lowest "
-            "lower-detector energy retained by staging."
+            "staging.roi.threshold - staging.roi.shift_padding must be non-negative."
         )
-    try:
-        min_detector_energy = float(min_detector_energy)
-    except (TypeError, ValueError) as exc:
-        raise ValueError(
-            "staging.coverage.min_detector_energy must be a finite non-negative number."
-        ) from exc
-    if not math.isfinite(min_detector_energy) or min_detector_energy < 0:
-        raise ValueError(
-            "staging.coverage.min_detector_energy must be a finite non-negative number."
-        )
+
+    broad_preselection = s_cuts.get('broad_preselection')
+    if not broad_preselection:
+        broad_preselection = f"{esum_var} >= {esum_min - shift_padding:g} && {esum_var} <= {esum_max:g}"
+
+    cuts = _merge_cuts(
+        s_cuts.get('base'),
+        s_cuts.get('multiplicity'),
+        broad_preselection,
+    )
 
     energy_order_cut = f"{energy_var} > {esum_var}/2"
     coverage_cut = f"({esum_var} - {energy_var}) > {min_detector_energy:g}"
@@ -219,6 +233,12 @@ def build_staging_config(cfg: DictConfig, model_key: Optional[str] = None) -> Di
         'treename': qroot.output_tree_name,
         'out_cols': list(qroot.output_columns),
         'cuts': cuts,
+        'roi': {
+            'esum_min': esum_min,
+            'esum_max': esum_max,
+            'threshold': threshold,
+            'shift_padding': shift_padding,
+        },
         'coverage': {
             'min_detector_energy': min_detector_energy,
             'energy_order_cut': energy_order_cut,
@@ -250,9 +270,10 @@ def validate_staging_coverage(
     resolved_key = _get_model_key(cfg, model_key)
     model = cfg.models[resolved_key]
     threshold = float(model.roi.threshold)
-    padding = float(getattr(model.roi, 'shift_padding', 0.0))
+    staging_roi = getattr(cfg.staging, 'roi', None)
+    padding = float(getattr(staging_roi, 'shift_padding', 0.0)) if staging_roi is not None else 0.0
     if not math.isfinite(threshold) or not math.isfinite(padding) or padding < 0:
-        raise ValueError(f"Model '{resolved_key}' has invalid threshold or shift_padding values.")
+        raise ValueError(f"Model '{resolved_key}' or staging.roi has invalid threshold or shift_padding values.")
     try:
         additional_margin = float(additional_margin)
     except (TypeError, ValueError) as exc:
@@ -268,7 +289,7 @@ def validate_staging_coverage(
             f"Staging coverage ({stage_floor:g} keV) is too high for model "
             f"'{resolved_key}' with additional coverage margin {additional_margin:g} keV: "
             f"the required raw lower-detector floor is <= {required_raw_floor:.6g} keV. "
-            "Lower staging.coverage.min_detector_energy and bump staging.version."
+            "Lower staging.roi.threshold (or increase staging.roi.shift_padding) and bump staging.version."
         )
 
     return {

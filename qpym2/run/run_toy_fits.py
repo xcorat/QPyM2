@@ -300,7 +300,7 @@ def parse_args():
     parser.add_argument('--analysis', '-a', default=None,
                         help='Analysis profile name (default from config: base)')
     parser.add_argument('--model-key', '-m', default='default',
-                        help='Model key in config/models/ (default: default)')
+                        help='Model key in config/analysis/ (default: default)')
     parser.add_argument('--type', '-t', default='all',
                         choices=['toys', 'sens', 'bias', 'all'],
                         help='Type of toy fit to run (default: all)')

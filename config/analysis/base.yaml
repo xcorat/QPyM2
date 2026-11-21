@@ -25,3 +25,58 @@ cuts:
   ndbd_cutoff:
     u1740: "u>1740"
     u1775: "u>1775"
+
+default_model: "tech_note_200"
+
+models:
+  tech_note_200:
+    name: "hmu_tech_note"
+    roi:
+      esum_max: 2570
+      esum_min: 2400
+      threshold: 200
+    binning:
+      bin_size: 2.5
+    cuts:
+      roi_cuts: "esum>=2515 && esum<=2535"
+
+  tech_note_250:
+    name: "hmu_tech_note_250"
+    roi:
+      esum_max: 2570
+      esum_min: 2400
+      threshold: 250
+    binning:
+      bin_size: 1.0
+    cuts:
+      roi_cuts: "esum>=2515 && esum<=2535"
+
+  tech_note_150:
+    name: "hmu_tech_note_150"
+    roi:
+      esum_max: 2570
+      esum_min: 2400
+      threshold: 150
+    binning:
+      bin_size: 1.0
+    cuts:
+      roi_cuts: "esum>=2515 && esum<=2535"
+
+  tech_note_3comp:
+    name: "hmu_tech_note_3comp"
+    roi:
+      esum_max: 2570
+      esum_min: 2400
+      threshold: 200
+    binning:
+      bin_size: 2.5
+    cuts:
+      roi_cuts: "esum>=2515 && esum<=2535"
+    # Custom 3-component grouping variation: merges U and Th into one component
+    components:
+      - name: co60
+        filter_regex: "60Co"
+      - name: u_th
+        filter_regex: "238U|210Pb|232Th|208Pb"
+      - name: others
+        filter_regex_inverse: "60Co|238U|210Pb|232Th|208Pb"

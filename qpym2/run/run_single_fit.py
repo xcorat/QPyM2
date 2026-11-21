@@ -178,7 +178,7 @@ def parse_args():
         help='Analysis profile name (default from config: base)')
     parser.add_argument(
         '--model-key', '-m', default='default',
-        help='Model key in config/models/ (default: default)')
+        help='Model key in config/analysis/ (default: default)')
 
     # Model point parameters
     parser.add_argument(

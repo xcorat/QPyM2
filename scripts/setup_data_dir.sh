@@ -3,7 +3,7 @@ set -euo pipefail
 
 usage() {
   cat <<'EOF'
-Usage: setup_data_dir.sh [-e ENV] [-a ANALYSIS] [-s STAGING] [-m MODELS]
+Usage: setup_data_dir.sh [-e ENV] [-a ANALYSIS] [-s STAGING]
                         [--with-examples] [--force] <data_dir>
 
 Create a QPyM2 data directory with the selected config tiers and an empty
@@ -13,7 +13,6 @@ Options:
   -e, --environment NAME  Environment config (default: local)
   -a, --analysis NAME     Analysis config (default: base)
   -s, --staging NAME      Staging config (default: default)
-  -m, --models NAME       Model config (default: tech_note)
       --with-examples     Copy example study.yaml files into studies/
   -f, --force             Replace matching config/example files
   -h, --help              Show this help and available config names
@@ -22,7 +21,7 @@ The data directory argument is required. Use "." explicitly to target the
 current directory.
 EOF
   printf '\nAvailable selections:\n'
-  for tier in environments staging analysis models; do
+  for tier in environments staging analysis; do
     printf '  %-12s' "$tier:"
     for path in "$REPO_ROOT/config/$tier"/*.yaml; do
       [[ -f "$path" ]] && printf ' %s' "$(basename "$path" .yaml)"
@@ -35,7 +34,6 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 environment=local
 analysis=base
 staging=default
-models=tech_note
 with_examples=0
 force=0
 
@@ -54,11 +52,6 @@ while (($#)); do
     -s|--staging)
       (($# >= 2)) || { usage >&2; exit 2; }
       staging=$2
-      shift 2
-      ;;
-    -m|--models)
-      (($# >= 2)) || { usage >&2; exit 2; }
-      models=$2
       shift 2
       ;;
     --with-examples)
@@ -95,7 +88,7 @@ if (($# != 1)); then
 fi
 
 data_dir=$1
-for selection in "$environment" "$analysis" "$staging" "$models"; do
+for selection in "$environment" "$analysis" "$staging"; do
   if [[ ! "$selection" =~ ^[A-Za-z0-9_-]+$ ]]; then
     printf 'Invalid config selection: %s\n' "$selection" >&2
     exit 2
@@ -108,7 +101,6 @@ config_sources=(
   "$REPO_ROOT/config/environments/$environment.yaml"
   "$REPO_ROOT/config/staging/$staging.yaml"
   "$REPO_ROOT/config/analysis/$analysis.yaml"
-  "$REPO_ROOT/config/models/$models.yaml"
 )
 for source in "${config_sources[@]}"; do
   if [[ ! -f "$source" ]]; then
@@ -151,7 +143,6 @@ target_files=(
   "$target_config/environments/$environment.yaml"
   "$target_config/staging/$staging.yaml"
   "$target_config/analysis/$analysis.yaml"
-  "$target_config/models/$models.yaml"
 )
 
 if ((with_examples)); then
@@ -175,7 +166,6 @@ mkdir -p \
   "$target_config/environments" \
   "$target_config/staging" \
   "$target_config/analysis" \
-  "$target_config/models" \
   "$data_dir_abs/studies"
 
 cp "$REPO_ROOT/config/config.yaml" "$target_config/config.yaml"
@@ -183,7 +173,6 @@ cp "$REPO_ROOT/config/environments/base.yaml" "$target_config/environments/base.
 cp "$REPO_ROOT/config/environments/$environment.yaml" "$target_config/environments/$environment.yaml"
 cp "$REPO_ROOT/config/staging/$staging.yaml" "$target_config/staging/$staging.yaml"
 cp "$REPO_ROOT/config/analysis/$analysis.yaml" "$target_config/analysis/$analysis.yaml"
-cp "$REPO_ROOT/config/models/$models.yaml" "$target_config/models/$models.yaml"
 
 python3 - "$REPO_ROOT" "$target_config" "$data_dir_abs" "$environment" "$source_data_root" <<'PY'
 import ast
@@ -261,7 +250,6 @@ sed -E \
   -e "s/^([[:space:]]*-[[:space:]]*environments:).*/\\1 $environment/" \
   -e "s/^([[:space:]]*-[[:space:]]*staging:).*/\\1 $staging/" \
   -e "s/^([[:space:]]*-[[:space:]]*analysis:).*/\\1 $analysis/" \
-  -e "s/^([[:space:]]*-[[:space:]]*models:).*/\\1 $models/" \
   "$REPO_ROOT/config/config.yaml" > "$config_tmp"
 mv "$config_tmp" "$target_config/config.yaml"
 
@@ -275,6 +263,6 @@ if ((with_examples)); then
 fi
 
 printf 'Initialized QPyM2 data directory: %s\n' "$data_dir_abs"
-printf 'Selected config: environment=%s staging=%s analysis=%s models=%s\n' \
-  "$environment" "$staging" "$analysis" "$models"
+printf 'Selected config: environment=%s staging=%s analysis=%s\n' \
+  "$environment" "$staging" "$analysis"
 printf 'Run scripts from this directory to use its config: cd %q\n' "$data_dir_abs"

@@ -7,7 +7,6 @@ defaults:
   environment: local
   staging: default
   analysis: base
-  models: tech_note
   model_key: tech_note_200
 
 reference:

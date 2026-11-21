@@ -53,7 +53,7 @@ Examples:
     parser.add_argument(
         '--model-key', '-m',
         default='default',
-        help='Model key in config/models/ (default: default)',
+        help='Model key in config/analysis/ (default: default)',
     )
     parser.add_argument(
         '--co-cut',

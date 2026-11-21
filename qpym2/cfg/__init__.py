@@ -2,11 +2,10 @@
 QPyM2 Configuration System (v0.6)
 
 Hydra-based configuration management for QPyM2.
-Provides decoupled hierarchical config composition across four tiers:
+Provides decoupled hierarchical config composition across three tiers:
   - Tier 1: Infrastructure (environments/)
   - Tier 2: Staging data contract (staging/)
-  - Tier 3: Analysis baseline and physics cuts (analysis/)
-  - Tier 4: Analysis models, ROI, and binning (models/)
+  - Tier 3: Analysis baseline, physics cuts, models, ROI, and binning (analysis/)
 
 Primary interface: HydraConfigManager and get_config from hydra_adapter.
 """
@@ -49,7 +48,7 @@ from .config_builders import (
 )
 from .toy_config import load_toy_config
 
-__version__ = "0.6.0"
+__version__ = "0.6.1"
 __all__ = [
     "HydraConfigManager",
     "get_config",

@@ -75,7 +75,7 @@ def main():
     parser.add_argument("--analysis", default=None,
                         help="Analysis profile (default from config: base)")
     parser.add_argument("--model-key", "-m", default="default",
-                        help="Model key in config/models/ (default: default)")
+                        help="Model key in config/analysis/ (default: default)")
     parser.add_argument("--bias-min", type=float, default=None,
                         help="Min injected signal (default from config)")
     parser.add_argument("--bias-max", type=float, default=None,

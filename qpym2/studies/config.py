@@ -147,14 +147,12 @@ def load_study_config(
     env_name = defaults.get("environment") if defaults else None
     staging_name = defaults.get("staging") if defaults else None
     analysis_name = defaults.get("analysis") if defaults else None
-    models_name = defaults.get("models") or (defaults.get("model") if defaults else None)
 
     # 2. Load base Hydra configuration
     base_cfg = HydraConfigManager.get_config(
         environment=env_name,
         staging=staging_name,
         analysis=analysis_name,
-        models=models_name,
     )
 
     # Allow custom keys in base configuration

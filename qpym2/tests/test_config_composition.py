@@ -62,8 +62,13 @@ def test_staging_role_cuts_are_not_shared():
 
 def test_staging_coverage_must_be_valid():
     cfg = get_config()
-    cfg.staging.coverage.min_detector_energy = -1
+    cfg.staging.roi.shift_padding = -1
     with pytest.raises(ValueError, match="finite non-negative"):
+        build_staging_config(cfg)
+
+    cfg = get_config()
+    cfg.staging.roi.shift_padding = cfg.staging.roi.threshold + 1
+    with pytest.raises(ValueError, match="non-negative"):
         build_staging_config(cfg)
 
 

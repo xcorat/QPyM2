@@ -1,17 +1,10 @@
 # QPyM2 Master Configuration (v0.6)
 # Hydra composition over config tiers
 
-hydra:
-  job:
-    chdir: false
-  run:
-    dir: outputs/${now:%Y-%m-%d}/${now:%H-%M-%S}
-
 defaults:
   - environments: local
   - staging: default
   - analysis: base
-  - models: tech_note
   - _self_
 
 pipeline:

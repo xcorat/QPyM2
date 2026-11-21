@@ -4,7 +4,7 @@ from qpym2.cfg.hydra_adapter import HydraConfigManager, get_config
 def test_list_options_returns_expected_keys():
     opts = HydraConfigManager.list_options()
     assert isinstance(opts, dict)
-    for key in ("environments", "staging", "analysis", "models"):
+    for key in ("environments", "staging", "analysis"):
         assert key in opts
         assert isinstance(opts[key], list)
         assert len(opts[key]) > 0
@@ -16,7 +16,6 @@ def test_get_default_selections():
     assert defaults.get('environment') == 'local'
     assert defaults.get('staging') == 'default'
     assert defaults.get('analysis') == 'base'
-    assert defaults.get('models') == 'tech_note'
 
 
 def test_get_config_defaults():
@@ -24,7 +23,10 @@ def test_get_config_defaults():
     assert cfg.pipeline.version == "0.6.0"
     assert "tech_note_200" in cfg.models
     assert cfg.staging.version == 3
-    assert "TotalEnergy >= 2390 && TotalEnergy <= 2570" in cfg.staging.cuts.broad_preselection
+    assert cfg.staging.roi.esum_min == 2400
+    assert cfg.staging.roi.esum_max == 2570
+    assert cfg.staging.roi.threshold == 150
+    assert cfg.staging.roi.shift_padding == 10
 
 
 def test_get_config_overrides():

@@ -185,8 +185,6 @@ class HydraConfigManager:
         environment: Optional[str] = None,
         staging: Optional[str] = None,
         analysis: Optional[str] = None,
-        models: Optional[str] = None,
-        model: Optional[str] = None,
         hyperparams: Optional[str] = None,
         overrides: Optional[List[str]] = None,
         config_name: str = "config",
@@ -228,9 +226,6 @@ class HydraConfigManager:
             override_list.append(f"staging={staging}")
         if analysis is not None:
             override_list.append(f"analysis={analysis}")
-        resolved_models = models or model
-        if resolved_models is not None:
-            override_list.append(f"models={resolved_models}")
         if hyperparams is not None:
             logger.debug("hyperparams argument is deprecated and ignored.")
         
@@ -280,7 +275,6 @@ class HydraConfigManager:
             'environments': _list_subdir('environments'),
             'staging': _list_subdir('staging'),
             'analysis': _list_subdir('analysis'),
-            'models': _list_subdir('models'),
         }
 
     @classmethod
@@ -291,7 +285,6 @@ class HydraConfigManager:
             'environment': None,
             'staging': None,
             'analysis': None,
-            'models': None,
         }
         if not config_file.exists():
             return defaults
@@ -307,8 +300,6 @@ class HydraConfigManager:
                             defaults['staging'] = v
                         elif k == 'analysis':
                             defaults['analysis'] = v
-                        elif k == 'models':
-                            defaults['models'] = v
         except Exception:
             pass
 
@@ -319,8 +310,6 @@ def get_config(
     environment: Optional[str] = None,
     staging: Optional[str] = None,
     analysis: Optional[str] = None,
-    models: Optional[str] = None,
-    model: Optional[str] = None,
     hyperparams: Optional[str] = None,
     overrides: Optional[List[str]] = None,
     config_name: str = "config",
@@ -332,7 +321,6 @@ def get_config(
         environment=environment,
         staging=staging,
         analysis=analysis,
-        models=models or model,
         hyperparams=hyperparams,
         overrides=overrides,
         config_name=config_name,
