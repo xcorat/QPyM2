@@ -28,16 +28,16 @@ from qpym2.storage.backend import (
     read_observed_data,
     read_template,
 )
-from qpym2.storage.hasher import compute_input_uuid, compute_output_uuid
+from qpym2.storage.hasher import compute_output_uuid
 from qpym2.storage.inputs import resolve_storage_coords
 from qpym2.storage.paths import (
     get_data_path,
     get_output_dir,
     get_template_path,
 )
-from qpym2.storage.schema import build_fit_hash_dict, build_template_hash_dict
+from qpym2.storage.points import is_co_source, resolve_parameter_uuids, resolve_point_cuts
+from qpym2.storage.schema import build_fit_hash_dict
 
-_CONAME = '60Co'
 _NDBDNAME = 'ndbd'
 
 
@@ -65,55 +65,40 @@ def resolve_fit_template_uuids(
         Tuple of (component_uuid_map, uuid_base, uuid_co, uuid_ndbd).
     """
     staging_id = str(getattr(getattr(cfg, 'staging', None), 'version', 'v1'))
-    co_cuts_dict = dict(getattr(cfg.cuts, 'co_cuts', {}))
-    ndbd_cuts_dict = dict(getattr(cfg.cuts, 'ndbd_cutoff', {}))
-
-    common_cuts: Dict[str, Optional[str]] = {}
-    if co_cut and co_cut in co_cuts_dict:
-        common_cuts['co_cut'] = co_cuts_dict[co_cut]
-    elif co_cut and co_cut != 'None':
-        common_cuts['co_cut'] = co_cut
-
-    if ndbd_cutoff and ndbd_cutoff in ndbd_cuts_dict:
-        common_cuts['ndbd_cutoff'] = ndbd_cuts_dict[ndbd_cutoff]
-    elif ndbd_cutoff and ndbd_cutoff != 'None':
-        common_cuts['ndbd_cutoff'] = ndbd_cutoff
-
-    # 1. Base UUID (invariant parameters)
-    p_base = build_template_hash_dict(staging_id=staging_id, cuts=common_cuts, transforms=None)
-    uuid_base = compute_input_uuid(p_base)
-
-    # 2. Co-60 shifted UUID
-    if co_shift != 0.0:
-        transforms_co = {'shift_type': 'ushiftp', 'shift_val': co_shift}
-        p_co = build_template_hash_dict(staging_id=staging_id, cuts=common_cuts, transforms=transforms_co)
-        uuid_co = compute_input_uuid(p_co)
-    else:
-        uuid_co = uuid_base
-
-    # 3. NDBD shifted UUID
-    if ndbd_shift != 0.0:
-        transforms_ndbd = {'shift_type': 'ushiftp', 'shift_val': ndbd_shift}
-        p_ndbd = build_template_hash_dict(staging_id=staging_id, cuts=common_cuts, transforms=transforms_ndbd)
-        uuid_ndbd = compute_input_uuid(p_ndbd)
-    else:
-        uuid_ndbd = uuid_base
+    common_cuts = resolve_point_cuts(cfg, co_cut=co_cut, ndbd_cutoff=ndbd_cutoff)
+    uuids = resolve_parameter_uuids(
+        staging_id,
+        common_cuts,
+        co_shift=co_shift,
+        ndbd_shift=ndbd_shift,
+    )
 
     # Map analysis components to their parameter-set UUID
     comp_cfg = get_comp_cfg(cfg, model_key=model_key)
     component_uuid_map: Dict[str, str] = {}
     for c in comp_cfg:
         cname = c['name']
-        f_regex = c.get('filter_regex', '')
-        if '60Co' in f_regex or 'co60' in cname.lower():
-            component_uuid_map[cname] = uuid_co
+        f_regex = c.get('filter_regex', '') or ''
+        if is_co_source(f_regex) or is_co_source(cname):
+            component_uuid_map[cname] = uuids.co
         else:
-            component_uuid_map[cname] = uuid_base
+            component_uuid_map[cname] = uuids.base
 
     # Signal
-    component_uuid_map['ndbd'] = uuid_ndbd
+    component_uuid_map['ndbd'] = uuids.ndbd
 
-    return component_uuid_map, uuid_base, uuid_co, uuid_ndbd
+    return component_uuid_map, uuids.base, uuids.co, uuids.ndbd
+
+
+def _check_edges(source_name: str, edges: Optional[List[np.ndarray]],
+                 reference: Optional[List[np.ndarray]]) -> None:
+    """Raise if a template's bin edges disagree with the reference edges."""
+    if edges is None or reference is None:
+        return
+    if len(edges) != len(reference) or any(
+        not np.array_equal(e, r) for e, r in zip(edges, reference)
+    ):
+        raise ValueError(f"Edge mismatch for component '{source_name}'")
 
 
 def assemble_fit_components(
@@ -160,12 +145,12 @@ def assemble_fit_components(
     edges_captured = None
     mchists = []
     for source_name in mctable.index:
-        is_co = '60Co' in source_name or 'co60' in source_name.lower()
-        uuid = uuid_co if is_co else uuid_base
+        uuid = uuid_co if is_co_source(source_name) else uuid_base
         tpl_path = get_template_path(inp_dir, source_name, uuid)
         if not tpl_path.exists():
             raise FileNotFoundError(f"Missing template for source '{source_name}': {tpl_path}")
         hist, edges, _ = treader(tpl_path)
+        _check_edges(source_name, edges, edges_captured)
         mchists.append(hist)
         if edges_captured is None and edges is not None:
             edges_captured = edges
@@ -177,6 +162,7 @@ def assemble_fit_components(
     if not ndbd_path.exists():
         raise FileNotFoundError(f"Missing signal template: {ndbd_path}")
     sig_hist, sig_edges, _ = treader(ndbd_path)
+    _check_edges(_NDBDNAME, sig_edges, edges_captured)
     if edges_captured is None and sig_edges is not None:
         edges_captured = sig_edges
 

@@ -13,6 +13,7 @@ import numpy as np
 import pandas as pd
 
 
+from qpym2.fit.transforms import ushiftp_uvdefs
 from qpym2.io import bkg_model, staging, hdf
 from qpym2.utils.logging import debug
 
@@ -26,28 +27,6 @@ _INPUT_NAME_ = 'input'
 _CONAME = 'co60'
 _NDBDNAME = 'ndbd'
 
-def get_uv_transform(shift, fname, invars=('u0', 'v0')):
-    """ Get the uv transform for the shift type and value.
-
-    Args:
-        shift (qpym2.cfg.fit_pars.Shift): shift
-        fname (str): file name
-        invars (tuple): input (u, v) to transform
-    Returns:
-        tuple: (u, v) transform
-    """
-
-    if shift.filter_str and shift.filter_str not in fname:
-        return invars
-    if shift.type == 'none':
-        return invars
-    
-    if shift.type == 'ushiftp':
-        tr_uv = get_ushiftp_uvtr(shift.val, invars)
-    else:
-        raise NotImplementedError(f"shift type {shift.type} not implemented.")
-    return tr_uv
-
 def get_ushiftp_uvtr(shift: float, invars=('u0', 'v0')):
     """ Get the uv transform for the shift type and value.
 
@@ -57,11 +36,7 @@ def get_ushiftp_uvtr(shift: float, invars=('u0', 'v0')):
     Returns:
         tuple: (u, v) transform
     """
-    u, v = invars   
-    de1 = f'({u}+{v})/2*{shift/1000}/sqrt(2)'
-    tr_uv = ( f'{u} + {de1}', f'{v} + {de1}')
-        
-    return tr_uv
+    return tuple(expr for _, expr in ushiftp_uvdefs(shift, invars=invars))
 
 def get_uv_transform_shift(shift, invars=('u0', 'v0')):
     """ Get the uv transform for the shift type and value.
@@ -155,11 +130,9 @@ def get_uv_transform(shift, fname, invars=('u0', 'v0'), outvars=('u', 'v')):
         return invars
     if shift.type == 'none':
         return invars
-    
-    u, v = invars   
+
     if shift.type == 'ushiftp':
-        de1 = f'({u}+{v})/2*{shift.val/1000}/sqrt(2)'
-        tr_uv = ( f'{u} + {de1}', f'{v} + {de1}')
+        tr_uv = get_ushiftp_uvtr(shift.val, invars)
     else:
         raise NotImplementedError(f"shift type {shift.type} not implemented.")
     return tr_uv

@@ -38,7 +38,6 @@ def _():
     )
     from qpym2.storage.hasher import canonical_json, compute_input_uuid
     from qpym2.storage.inputs import (
-        build_source_hash_params,
         create_storage_inputs_for_point,
         generate_observed_data,
         generate_source_template,
@@ -56,7 +55,7 @@ def _():
     return (
         HydraConfigManager,
         Path,
-        build_source_hash_params,
+        build_template_hash_dict,
         compute_input_uuid,
         create_storage_inputs_for_point,
         get_config,
@@ -718,7 +717,7 @@ def _(file_selector, mo, np, plt, selected_edges_data, selected_hist_data):
 
 @app.cell
 def _(
-    build_source_hash_params,
+    build_template_hash_dict,
     compute_input_uuid,
     input_dir,
     mo,
@@ -729,13 +728,13 @@ def _(
     verification_checks = []
 
     # 1. Deterministic hashing test
-    p1 = build_source_hash_params(
+    p1 = build_template_hash_dict(
         "60Co",
         "v1",
         cuts={"co_cut": "v>150"},
         transforms={"shift_type": "ushiftp", "shift_val": 0.8},
     )
-    p2 = build_source_hash_params(
+    p2 = build_template_hash_dict(
         "60Co",
         "v1",
         cuts={"co_cut": "v>150"},
@@ -753,10 +752,10 @@ def _(
     )
 
     # 2. Shift isolation test
-    p_tl_0 = build_source_hash_params("208Tl", "v1", cuts={"co_cut": "v>150"}, transforms=None)
-    p_tl_1 = build_source_hash_params("208Tl", "v1", cuts={"co_cut": "v>150"}, transforms=None)
-    p_co_0 = build_source_hash_params("60Co", "v1", cuts={"co_cut": "v>150"}, transforms=None)
-    p_co_1 = build_source_hash_params(
+    p_tl_0 = build_template_hash_dict("208Tl", "v1", cuts={"co_cut": "v>150"}, transforms=None)
+    p_tl_1 = build_template_hash_dict("208Tl", "v1", cuts={"co_cut": "v>150"}, transforms=None)
+    p_co_0 = build_template_hash_dict("60Co", "v1", cuts={"co_cut": "v>150"}, transforms=None)
+    p_co_1 = build_template_hash_dict(
         "60Co",
         "v1",
         cuts={"co_cut": "v>150"},

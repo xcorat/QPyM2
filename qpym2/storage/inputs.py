@@ -15,41 +15,56 @@ Per docs/ai/reviews/2026-10-29-data-storage-review.md:
 - Component grouping and smoothing take place downstream during fit setup.
 - Shifts (e.g. co_shift on 60Co) only modify the UUID of the affected source;
   invariant sources are cached and reused across shifts.
+
+Role cuts (``cuts.base_cuts`` / ``data_cuts`` / ``mc_cuts``) are baked into the
+staged ROOT files at staging time (see
+:func:`qpym2.cfg.config_builders.build_staging_config`). The cuts applied here
+are only the histogram-model acceptance and the parameter-point selections
+(``co_cut``, ``ndbd_cutoff``).
 """
 
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import Any, Callable, Dict, List, Optional, Tuple, Union
+
 import numpy as np
 from omegaconf import DictConfig
 
 from qpym2.cfg.config_builders import (
     get_fit_data_dir,
-    get_model_storage_coords,
     get_h2uv_model,
     get_jags_path,
+    get_model_storage_coords,
     get_staging_dir,
 )
+from qpym2.fit.transforms import uv_defs
 from qpym2.io import staging
 from qpym2.io.bkg_model import read_jagsh5
-from qpym2.storage.paths import (
-    get_parameter_dir,
-    get_input_dir,
-    get_template_path,
-    get_data_path,
-)
-from qpym2.storage.schema import build_template_hash_dict
-from qpym2.storage.hasher import compute_input_uuid
 from qpym2.storage.backend import (
-    write_template,
+    data_exists,
     template_exists,
     write_observed_data,
-    data_exists,
+    write_template,
+)
+from qpym2.storage.hasher import compute_input_uuid
+from qpym2.storage.paths import (
+    get_data_path,
+    get_input_dir,
+    get_parameter_dir,
+    get_template_path,
+)
+from qpym2.storage.points import (
+    NDBDNAME,
+    is_co_source,
+    resolve_point_cuts,
+    shift_transforms,
+    template_params,
 )
 from qpym2.utils.hist_model import get_hm_cuts
 from qpym2.utils.logging import debug
 
-_CONAME = '60Co'
-_NDBDNAME = 'ndbd'
+_INVARS = ('u0', 'v0')
+_OUTVARS = ('u', 'v')
 
 
 def resolve_storage_coords(
@@ -85,8 +100,8 @@ def resolve_storage_coords(
 def build_shift_defs(
     shift_val: float,
     shift_type: str = 'ushiftp',
-    invars: Tuple[str, str] = ('u0', 'v0'),
-    outvars: Tuple[str, str] = ('u', 'v'),
+    invars: Tuple[str, str] = _INVARS,
+    outvars: Tuple[str, str] = _OUTVARS,
 ) -> List[Tuple[str, str]]:
     """
     Build RDF branch definition tuples for coordinate transforms.
@@ -100,230 +115,271 @@ def build_shift_defs(
     Returns:
         List of (alias, definition_string) tuples for RDataFrame.
     """
-    u_out, v_out = outvars
-    u_in, v_in = invars
-
-    if shift_val == 0.0 or shift_type == 'none':
-        return [(u_out, u_in), (v_out, v_in)]
-
-    if shift_type == 'ushiftp':
-        de1 = f'({u_in}+{v_in})/2*{shift_val / 1000.0}/sqrt(2)'
-        return [
-            (u_out, f'{u_in} + {de1}'),
-            (v_out, f'{v_in} + {de1}'),
-        ]
-
-    raise NotImplementedError(f"Unsupported shift type: {shift_type}")
+    return uv_defs(shift_val, shift_type=shift_type, invars=invars, outvars=outvars)
 
 
-def build_source_hash_params(
-    component: Optional[str] = None,
-    staging_id: str = "v1",
-    cuts: Optional[Dict[str, Optional[str]]] = None,
-    transforms: Optional[Dict[str, Any]] = None,
-    grouping: Optional[Dict[str, Any]] = None,
-    norm: Optional[str] = None,
-) -> Dict[str, Any]:
+def build_cut_filters(
+    hm: Any,
+    cuts: Dict[str, Optional[str]],
+    invars: Tuple[str, str] = _INVARS,
+) -> List[str]:
     """
-    Construct canonical dictionary for template parameter hashing.
+    Build the RDF filter list for a histogram: model acceptance plus point cuts.
 
-    The component name is excluded from the hash payload so that all sources
-    sharing identical staging, cuts, and coordinate transforms produce the
-    exact same parameter-set <input_UUID>.
+    Cuts are evaluated on the staging coordinates (``invars``), not on the
+    transformed ones, so a coordinate shift does not move the acceptance.
 
     Args:
-        component: Optional source name (ignored for hashing; retained for backward compatibility).
-        staging_id: Staging dataset identifier.
-        cuts: Active cuts dictionary affecting this source.
-        transforms: Transforms affecting this source.
-        grouping: Optional source grouping metadata.
-        norm: JAGS norm mode ('mode', 'mean').
+        hm: Histogram model (TempConfig).
+        cuts: Parameter-point cuts (see :func:`resolve_point_cuts`).
+        invars: Input coordinate names.
 
     Returns:
-        Canonical parameter dictionary.
+        List of filter expressions.
     """
-    return build_template_hash_dict(
-        component=component,
-        staging_id=staging_id,
-        cuts=cuts,
-        transforms=transforms,
-        grouping=grouping,
-        norm=norm,
-    )
+    filters = [get_hm_cuts(hm, inpars=invars)]
+    for cut_val in cuts.values():
+        if cut_val is None:
+            continue
+        cut_str = str(cut_val).strip()
+        if cut_str and cut_str.lower() != 'true':
+            filters.append(cut_str)
+    return filters
 
 
-def generate_source_template(
-    source_name: str,
-    staging_fpath: Union[str, Path],
-    treename: str,
-    hm: Any,
-    cuts_dict: Dict[str, Optional[str]],
-    transforms_dict: Optional[Dict[str, Any]] = None,
-    staging_id: str = "v1",
-    input_dir: Optional[Union[str, Path]] = None,
-    overwrite: bool = False,
-    hist_cache: Optional[Dict[Any, Any]] = None,
-    read_hist_fn: Optional[Any] = None,
-) -> Tuple[Path, str, bool]:
+def _cache_key(kind: str, fpath: Union[str, Path], defs: List[Tuple[str, str]],
+               filters: List[str]) -> Tuple[Any, ...]:
+    """
+    Build a hashable in-memory cache key for a reader call.
+
+    Args:
+        kind: Namespace tag ('hist' or 'evt'); histograms and event lists for
+            the same file must not collide.
+        fpath: Source file path.
+        defs: Branch definitions.
+        filters: Filter expressions.
+
+    Returns:
+        Hashable key.
+    """
+    return (kind, str(fpath), tuple(tuple(d) for d in defs), tuple(filters))
+
+
+def read_cached(key: Tuple[Any, ...], cache: Optional[Dict[Any, Any]], reader: Callable,
+                *args: Any, **kwargs: Any) -> Any:
+    """
+    Call ``reader`` unless ``key`` is already cached.
+
+    Args:
+        key: Cache key from :func:`_cache_key`.
+        cache: Optional in-memory cache shared across shifts.
+        reader: Reader callable.
+        *args: Positional reader arguments.
+        **kwargs: Keyword reader arguments.
+
+    Returns:
+        The cached or freshly read object.
+    """
+    if cache is not None and key in cache:
+        debug(f'[MEM CACHE] Hit for {key[0]}: {key[1]}')
+        return cache[key]
+
+    result = reader(*args, **kwargs)
+    if cache is not None:
+        cache[key] = result
+    return result
+
+
+@dataclass(frozen=True)
+class SourceSpec:
+    """ One staged ROOT source to convert into an input template. """
+
+    name: str
+    staging_fpath: Path
+    transforms: Optional[Dict[str, Any]] = None
+
+
+@dataclass
+class InputContext:
+    """ Everything needed to build inputs for one parameter point. """
+
+    treename: str
+    hm: Any
+    staging_id: str
+    input_dir: Path
+    cuts: Dict[str, Optional[str]]
+    overwrite: bool = False
+    dry_run: bool = False
+    hist_cache: Optional[Dict[Any, Any]] = None
+    read_hist: Callable = staging.read_hist
+    read_evlist: Callable = staging.read_evlist
+    filters: Optional[List[str]] = field(default=None)
+
+    def __post_init__(self) -> None:
+        self.input_dir = Path(self.input_dir)
+        if self.filters is None:
+            self.filters = build_cut_filters(self.hm, self.cuts)
+
+
+def generate_source_template(spec: SourceSpec, ctx: InputContext) -> Dict[str, Any]:
     """
     Generate or reuse an unsmoothed source-level template histogram from staging.
 
     Args:
-        source_name: Staged source name (e.g. '60Co', '208Tl', 'ndbd').
-        staging_fpath: Path to staged ROOT file.
-        treename: Tree name in ROOT file ('uvtree').
-        hm: Histogram model (TempConfig).
-        cuts_dict: Dictionary of cuts affecting this source.
-        transforms_dict: Dictionary of transforms (e.g. {'shift_type': 'ushiftp', 'shift_val': 0.8}).
-        staging_id: Staging version string.
-        input_dir: Destination input directory.
-        overwrite: If True, regenerate and overwrite existing file.
-        hist_cache: In-memory histogram cache across shifts.
-        read_hist_fn: Optional custom reader (for dependency injection / testing).
+        spec: Source name, staging path, and coordinate transforms.
+        ctx: Input generation context.
 
     Returns:
-        Tuple of (target_path, input_uuid, is_cached).
+        Dictionary with 'path', 'uuid', 'cached', and 'written'.
     """
-    tpl_params = build_source_hash_params(
-        component=source_name,
-        staging_id=staging_id,
-        cuts=cuts_dict,
-        transforms=transforms_dict,
-    )
+    tpl_params = template_params(ctx.staging_id, ctx.cuts, spec.transforms)
     input_uuid = compute_input_uuid(tpl_params)
+    target_path = get_template_path(ctx.input_dir, spec.name, input_uuid)
+    result = {'path': str(target_path), 'uuid': input_uuid, 'cached': False, 'written': False}
 
-    if input_dir is None:
-        raise ValueError("input_dir must be provided")
-    target_path = get_template_path(input_dir, source_name, input_uuid)
+    if not ctx.overwrite and template_exists(target_path):
+        debug(f'[CACHE HIT] Template exists: {target_path.name}')
+        return {**result, 'cached': True}
 
-    if not overwrite and template_exists(target_path):
-        debug(f"[CACHE HIT] Template exists: {target_path.name}")
-        return target_path, input_uuid, True
+    if ctx.dry_run:
+        return result
 
-    # Build branch definitions
-    shift_val = float(transforms_dict.get('shift_val', 0.0)) if transforms_dict else 0.0
-    shift_type = str(transforms_dict.get('shift_type', 'ushiftp')) if transforms_dict else 'none'
-    defs = build_shift_defs(shift_val=shift_val, shift_type=shift_type)
-
-    # Build filters
-    hm_cut = get_hm_cuts(hm, inpars=('u', 'v'))
-    filters = [hm_cut]
-    for cut_val in cuts_dict.values():
-        if cut_val and str(cut_val).strip() and str(cut_val).strip().lower() != 'true':
-            filters.append(str(cut_val).strip())
-
-    # In-memory caching check
-    cache_key = (str(staging_fpath), tuple(defs), tuple(filters))
-    if hist_cache is not None and cache_key in hist_cache:
-        debug(f"[MEM CACHE] Hit for {source_name}")
-        hist, edges = hist_cache[cache_key]
-    else:
-        reader = read_hist_fn if read_hist_fn is not None else staging.read_hist
-        read_result = reader(
-            str(staging_fpath),
-            hm,
-            treename=treename,
-            defs=defs,
-            filters=filters,
-            rtype='numpy',
-        )
-        hist = np.asarray(read_result[0], dtype=float)
-        edges = list(read_result[1:])
-        # Ensure no negative bins
-        if np.any(hist < 0):
-            debug(f"Clamping negative bins to 0 for {source_name}")
-            hist[hist < 0] = 0.0
-
-        if hist_cache is not None:
-            hist_cache[cache_key] = (hist, edges)
-
-    meta_to_write = dict(tpl_params)
-    meta_to_write['component'] = source_name
-    write_template(
-        target_path,
-        hist=hist,
-        edges=edges,
-        metadata=meta_to_write,
-        overwrite=overwrite,
+    shift = spec.transforms or {}
+    defs = uv_defs(
+        float(shift.get('shift_val', 0.0)),
+        shift_type=str(shift.get('shift_type', 'ushiftp')),
+        invars=_INVARS,
+        outvars=_OUTVARS,
     )
-    debug(f"[WRITE] Persisted template: {target_path.name}")
-    return target_path, input_uuid, False
+
+    key = _cache_key('hist', spec.staging_fpath, defs, ctx.filters)
+    read_result = read_cached(
+        key,
+        ctx.hist_cache,
+        ctx.read_hist,
+        str(spec.staging_fpath),
+        ctx.hm,
+        treename=ctx.treename,
+        defs=defs,
+        filters=ctx.filters,
+        rtype='numpy',
+    )
+
+    hist = np.asarray(read_result[0], dtype=float)
+    edges = tuple(np.asarray(e) for e in read_result[1:])
+    if np.any(hist < 0):
+        debug(f'[WARN] Negative bins in {spec.name}; clamping to 0')
+        hist = np.clip(hist, 0.0, None)
+
+    metadata = dict(tpl_params)
+    metadata['component'] = spec.name
+    write_template(target_path, hist=hist, edges=edges, metadata=metadata, overwrite=ctx.overwrite)
+
+    debug(f'[WRITE] Persisted template: {target_path.name}')
+    return {**result, 'written': True}
 
 
 def generate_observed_data(
+    ctx: InputContext,
     data_fpath: Union[str, Path],
-    treename: str,
-    hm: Any,
-    cuts_dict: Dict[str, Optional[str]],
     blinded: bool = False,
-    staging_id: str = "v1",
-    input_dir: Optional[Union[str, Path]] = None,
-    overwrite: bool = False,
-    hist_cache: Optional[Dict[Any, Any]] = None,
-    read_evlist_fn: Optional[Any] = None,
-) -> Tuple[Path, bool]:
+) -> Dict[str, Any]:
     """
     Generate or reuse observed data (data.h5 or data_blinded.h5).
 
     Args:
-        data_fpath: Path to staged ROOT data file.
-        treename: Tree name in ROOT file ('uvtree').
-        hm: Histogram model (TempConfig).
-        cuts_dict: Active cuts dictionary for data.
+        ctx: Input generation context.
+        data_fpath: Path to the staged data ROOT file.
         blinded: If True, destination is data_blinded.h5.
-        staging_id: Staging dataset version.
-        input_dir: Destination input directory.
-        overwrite: If True, overwrite existing file.
-        hist_cache: In-memory cache.
-        read_evlist_fn: Optional custom reader (for dependency injection / testing).
 
     Returns:
-        Tuple of (target_path, is_cached).
+        Dictionary with 'path', 'cached', and 'written'.
     """
-    if input_dir is None:
-        raise ValueError("input_dir must be provided")
-    target_path = get_data_path(input_dir, blinded=blinded)
+    target_path = get_data_path(ctx.input_dir, blinded=blinded)
+    result = {'path': str(target_path), 'cached': False, 'written': False}
 
-    if not overwrite and data_exists(target_path):
-        debug(f"[CACHE HIT] Observed data exists: {target_path.name}")
-        return target_path, True
+    if not ctx.overwrite and data_exists(target_path):
+        debug(f'[CACHE HIT] Observed data exists: {target_path.name}')
+        return {**result, 'cached': True}
 
-    defs = [('u', 'u0'), ('v', 'v0')]
-    hm_cut = get_hm_cuts(hm, inpars=('u', 'v'))
-    filters = [hm_cut]
-    for cut_val in cuts_dict.values():
-        if cut_val and str(cut_val).strip() and str(cut_val).strip().lower() != 'true':
-            filters.append(str(cut_val).strip())
+    if ctx.dry_run:
+        return result
 
-    cache_key = (str(data_fpath), tuple(defs), tuple(filters))
-    if hist_cache is not None and cache_key in hist_cache:
-        data = hist_cache[cache_key]
-    else:
-        reader = read_evlist_fn if read_evlist_fn is not None else staging.read_evlist
-        data = reader(
-            str(data_fpath),
-            treename,
-            defs=defs,
-            filters=filters,
-            rtype='numpy',
-        )
-        data = np.asarray(data)
-        if hist_cache is not None:
-            hist_cache[cache_key] = data
+    defs = [(_OUTVARS[0], _INVARS[0]), (_OUTVARS[1], _INVARS[1])]
+    key = _cache_key('evt', data_fpath, defs, ctx.filters)
+    data = read_cached(
+        key,
+        ctx.hist_cache,
+        ctx.read_evlist,
+        str(data_fpath),
+        ctx.treename,
+        defs=defs,
+        filters=ctx.filters,
+        rtype='numpy',
+    )
 
     metadata = {
-        'staging_id': str(staging_id),
+        'staging_id': str(ctx.staging_id),
         'blinded': bool(blinded),
-        'cuts': {k: str(v) for k, v in cuts_dict.items() if v},
+        'cuts': {k: str(v) for k, v in ctx.cuts.items() if v},
     }
-    write_observed_data(
-        target_path,
-        data=data,
-        metadata=metadata,
-        overwrite=overwrite,
-    )
-    debug(f"[WRITE] Persisted observed data: {target_path.name}")
-    return target_path, False
+    write_observed_data(target_path, data=np.asarray(data), metadata=metadata,
+                        overwrite=ctx.overwrite)
+
+    debug(f'[WRITE] Persisted observed data: {target_path.name}')
+    return {**result, 'written': True}
+
+
+def build_source_specs(
+    cfg: DictConfig,
+    staging_dir: Union[str, Path],
+    co_shift: Optional[float] = 0.0,
+    ndbd_shift: Optional[float] = 0.0,
+    jags_fpath: Optional[Union[str, Path]] = None,
+) -> List[SourceSpec]:
+    """
+    Build the list of staged sources to convert, each with its own transforms.
+
+    Background sources come from the JAGS component table; the NDBD signal is
+    appended with its own (independently shiftable) transforms.
+
+    Args:
+        cfg: Hydra configuration DictConfig.
+        staging_dir: Directory holding the staged ROOT files.
+        co_shift: Co-60 energy shift in keV.
+        ndbd_shift: NDBD energy shift in keV.
+        jags_fpath: Optional JAGS HDF5 path override.
+
+    Returns:
+        List of source specifications.
+    """
+    staging_dir = Path(staging_dir)
+    if jags_fpath is None:
+        jags_fpath = get_jags_path(cfg)
+
+    mctable, _ = read_jagsh5(str(jags_fpath))
+    co_transforms = shift_transforms(co_shift)
+
+    specs = [
+        SourceSpec(
+            name=str(name),
+            staging_fpath=staging_dir / str(row['fname']),
+            transforms=co_transforms if is_co_source(name) else None,
+        )
+        for name, row in mctable.iterrows()
+    ]
+    specs.append(SourceSpec(
+        name=NDBDNAME,
+        staging_fpath=staging_dir / f'{NDBDNAME}.root',
+        transforms=shift_transforms(ndbd_shift),
+    ))
+    return specs
+
+
+def _get_treename(cfg: DictConfig) -> str:
+    """ Resolve the staged ROOT tree name from the configuration. """
+    qroot = getattr(cfg, 'qroot', None) or getattr(getattr(cfg, 'staging', None), 'qroot', None)
+    return str(getattr(qroot, 'output_tree_name', 'uvtree'))
 
 
 def create_storage_inputs_for_point(
@@ -343,8 +399,8 @@ def create_storage_inputs_for_point(
     """
     Orchestrate storage input creation for a single parameter point.
 
-    Discovers all background MC sources from JAGS output and staging directory,
-    processes NDBD signal, and processes observed data.
+    Discovers all background MC sources from JAGS output, converts each source
+    (plus NDBD and the observed data) into an identity-addressed HDF5 input.
 
     Args:
         cfg: Hydra configuration DictConfig.
@@ -353,43 +409,34 @@ def create_storage_inputs_for_point(
         ndbd_cutoff: NDBD cutoff key (e.g. 'u1740').
         co_shift: Co-60 energy shift in keV.
         ndbd_shift: NDBD energy shift in keV.
-        blinded: If True, also process data_blinded.root.
+        blinded: If True, process data_blinded.root into data_blinded.h5.
         overwrite: If True, overwrite existing files.
-        dry_run: If True, preview paths and UUIDs without writing files.
+        dry_run: If True, preview paths and UUIDs without reading or writing files.
         hist_cache: In-memory cache shared across shifts.
-        read_hist_fn: Custom reader for testing.
-        read_evlist_fn: Custom reader for testing.
+        read_hist_fn: Custom histogram reader for testing.
+        read_evlist_fn: Custom event-list reader for testing.
 
     Returns:
         Manifest dictionary with point metadata, template paths, UUIDs, and cache statuses.
     """
     coords, hm, param_dir, input_dir = resolve_storage_coords(cfg, model_key=model_key)
-    staging_id = str(getattr(getattr(cfg, 'staging', None), 'version', 'v1'))
     staging_dir = Path(get_staging_dir(cfg))
-    qroot = getattr(cfg, 'qroot', None) or getattr(getattr(cfg, 'staging', None), 'qroot', None)
-    treename = str(getattr(qroot, 'output_tree_name', 'uvtree'))
-    jags_fpath = get_jags_path(cfg)
+    staging_id = str(getattr(getattr(cfg, 'staging', None), 'version', 'v1'))
 
-    # Cut definitions
-    co_cuts_dict = dict(getattr(cfg.cuts, 'co_cuts', {}))
-    ndbd_cuts_dict = dict(getattr(cfg.cuts, 'ndbd_cutoff', {}))
+    ctx = InputContext(
+        treename=_get_treename(cfg),
+        hm=hm,
+        staging_id=staging_id,
+        input_dir=input_dir,
+        cuts=resolve_point_cuts(cfg, co_cut=co_cut, ndbd_cutoff=ndbd_cutoff),
+        overwrite=overwrite,
+        dry_run=dry_run,
+        hist_cache=hist_cache,
+        read_hist=read_hist_fn or staging.read_hist,
+        read_evlist=read_evlist_fn or staging.read_evlist,
+    )
 
-    common_cuts: Dict[str, Optional[str]] = {}
-    if co_cut and co_cut in co_cuts_dict:
-        common_cuts['co_cut'] = co_cuts_dict[co_cut]
-    elif co_cut and co_cut != 'None':
-        common_cuts['co_cut'] = co_cut
-
-    if ndbd_cutoff and ndbd_cutoff in ndbd_cuts_dict:
-        common_cuts['ndbd_cutoff'] = ndbd_cuts_dict[ndbd_cutoff]
-    elif ndbd_cutoff and ndbd_cutoff != 'None':
-        common_cuts['ndbd_cutoff'] = ndbd_cutoff
-
-    # Load background source summary
-    mctable, _ = read_jagsh5(jags_fpath)
-    sources = list(mctable.index)
-
-    point_manifest: Dict[str, Any] = {
+    manifest: Dict[str, Any] = {
         'coords': coords,
         'param_dir': str(param_dir),
         'input_dir': str(input_dir),
@@ -402,117 +449,10 @@ def create_storage_inputs_for_point(
         'data': {},
     }
 
-    # Precompute parameter-level UUIDs
-    p_base = build_source_hash_params(staging_id=staging_id, cuts=common_cuts, transforms=None)
-    uuid_base = compute_input_uuid(p_base)
+    for spec in build_source_specs(cfg, staging_dir, co_shift=co_shift, ndbd_shift=ndbd_shift):
+        manifest['templates'][spec.name] = generate_source_template(spec, ctx)
 
-    if co_shift != 0.0:
-        transforms_co = {'shift_type': 'ushiftp', 'shift_val': co_shift}
-        p_co = build_source_hash_params(staging_id=staging_id, cuts=common_cuts, transforms=transforms_co)
-        uuid_co = compute_input_uuid(p_co)
-    else:
-        transforms_co = None
-        uuid_co = uuid_base
-
-    if ndbd_shift != 0.0:
-        transforms_ndbd = {'shift_type': 'ushiftp', 'shift_val': ndbd_shift}
-        p_ndbd = build_source_hash_params(staging_id=staging_id, cuts=common_cuts, transforms=transforms_ndbd)
-        uuid_ndbd = compute_input_uuid(p_ndbd)
-    else:
-        transforms_ndbd = None
-        uuid_ndbd = uuid_base
-
-    if dry_run:
-        # Calculate expected UUIDs and paths without I/O
-        for source_name in sources:
-            is_co = '60Co' in source_name or 'co60' in source_name.lower()
-            uuid = uuid_co if is_co else uuid_base
-            path = get_template_path(input_dir, source_name, uuid)
-            point_manifest['templates'][source_name] = {
-                'path': str(path),
-                'uuid': uuid,
-                'cached': template_exists(path),
-            }
-
-        # NDBD
-        path_ndbd = get_template_path(input_dir, _NDBDNAME, uuid_ndbd)
-        point_manifest['templates'][_NDBDNAME] = {
-            'path': str(path_ndbd),
-            'uuid': uuid_ndbd,
-            'cached': template_exists(path_ndbd),
-        }
-
-        # Data
-        data_path = get_data_path(input_dir, blinded=blinded)
-        point_manifest['data'] = {
-            'path': str(data_path),
-            'cached': data_exists(data_path),
-        }
-        return point_manifest
-
-    # 1. Process observed data
     data_fname = 'data_blinded.root' if blinded else 'data.root'
-    data_fpath = staging_dir / data_fname
-    d_path, d_cached = generate_observed_data(
-        data_fpath=data_fpath,
-        treename=treename,
-        hm=hm,
-        cuts_dict=common_cuts,
-        blinded=blinded,
-        staging_id=staging_id,
-        input_dir=input_dir,
-        overwrite=overwrite,
-        hist_cache=hist_cache,
-        read_evlist_fn=read_evlist_fn,
-    )
-    point_manifest['data'] = {'path': str(d_path), 'cached': d_cached}
+    manifest['data'] = generate_observed_data(ctx, staging_dir / data_fname, blinded=blinded)
 
-    # 2. Process background MC source templates
-    for source_name, row in mctable.iterrows():
-        fname = row['fname']
-        staging_fpath = staging_dir / fname
-        is_co = '60Co' in str(source_name) or 'co60' in str(source_name).lower()
-        transforms = {'shift_type': 'ushiftp', 'shift_val': co_shift} if is_co and co_shift != 0.0 else None
-
-        t_path, t_uuid, t_cached = generate_source_template(
-            source_name=str(source_name),
-            staging_fpath=staging_fpath,
-            treename=treename,
-            hm=hm,
-            cuts_dict=common_cuts,
-            transforms_dict=transforms,
-            staging_id=staging_id,
-            input_dir=input_dir,
-            overwrite=overwrite,
-            hist_cache=hist_cache,
-            read_hist_fn=read_hist_fn,
-        )
-        point_manifest['templates'][str(source_name)] = {
-            'path': str(t_path),
-            'uuid': t_uuid,
-            'cached': t_cached,
-        }
-
-    # 3. Process NDBD signal template
-    ndbd_fpath = staging_dir / 'ndbd.root'
-    ndbd_transforms = {'shift_type': 'ushiftp', 'shift_val': ndbd_shift} if ndbd_shift != 0.0 else None
-    t_ndbd_path, t_ndbd_uuid, t_ndbd_cached = generate_source_template(
-        source_name=_NDBDNAME,
-        staging_fpath=ndbd_fpath,
-        treename=treename,
-        hm=hm,
-        cuts_dict=common_cuts,
-        transforms_dict=ndbd_transforms,
-        staging_id=staging_id,
-        input_dir=input_dir,
-        overwrite=overwrite,
-        hist_cache=hist_cache,
-        read_hist_fn=read_hist_fn,
-    )
-    point_manifest['templates'][_NDBDNAME] = {
-        'path': str(t_ndbd_path),
-        'uuid': t_ndbd_uuid,
-        'cached': t_ndbd_cached,
-    }
-
-    return point_manifest
+    return manifest
