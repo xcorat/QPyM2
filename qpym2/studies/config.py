@@ -123,7 +123,7 @@ def load_study_config(
     1. Resolves the study directory and locates primary configuration file.
     2. Reads the study config YAML.
     3. Inspects 'defaults' section to determine base configuration tiers
-       (environment, staging, analysis, models).
+       (environment, staging, analysis).
     4. Loads base configuration using HydraConfigManager.
     5. Disables Hydra struct locking (OmegaConf.set_struct) to allow custom keys.
     6. Loads any auxiliary YAML files in study folder as intermediate overrides.

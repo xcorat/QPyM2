@@ -491,7 +491,7 @@ def _(
 
     if not co_shift_df.empty and "output_uuid" in co_shift_df.columns:
         try:
-            _cfg = get_config(environment="local", analysis="base", models="tech_note")
+            _cfg = get_config(environment="local", analysis="base")
             _data_root = Path(_cfg.infrastructure.data_root)
             _first_row = co_shift_df.iloc[0]
             _uuid = _first_row["output_uuid"]
@@ -649,7 +649,7 @@ def _(
         _logps = []
 
         try:
-            _cfg = get_config(environment="local", analysis="base", models="tech_note")
+            _cfg = get_config(environment="local", analysis="base")
             _data_root = Path(_cfg.infrastructure.data_root)
         except Exception:
             _data_root = None

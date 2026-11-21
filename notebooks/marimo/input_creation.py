@@ -57,25 +57,13 @@ def _():
         HydraConfigManager,
         Path,
         build_source_hash_params,
-        build_template_hash_dict,
-        canonical_json,
         compute_input_uuid,
         create_storage_inputs_for_point,
-        data_exists,
-        generate_observed_data,
-        generate_source_template,
-        get_comp_cfg,
         get_config,
         get_data_names,
-        get_data_path,
         get_fit_data_dir,
-        get_h2uv_model,
-        get_input_dir,
         get_jags_path,
-        get_model_storage_coords,
-        get_parameter_dir,
         get_staging_dir,
-        get_template_path,
         json,
         mo,
         np,
@@ -87,7 +75,6 @@ def _():
         read_template,
         resolve_config_dir,
         resolve_storage_coords,
-        template_exists,
         time,
     )
 
@@ -128,7 +115,7 @@ def _(mo, resolve_config_dir):
 
                 Interactive tool to check, preview, generate, and validate identity-addressed
                 fit inputs according to the modern QPyM2 v0.6 storage architecture.
-                
+            
                 - **Path-Encoded Geometry:** `fit_data/roi_<min>_<max>/thr<val>/<coord>_b<bin_size>/input/`
                 - **Deterministic Hashes:** `<component_name>_<input_UUID>.h5` based on parameter hashing
                 - **Embedded HDF5 Metadata:** Invariant source deduplication across shifts
@@ -165,15 +152,13 @@ def _(HydraConfigManager, config_dir_input, mo):
         value="base" if "base" in _analysis_opts else _analysis_opts[0],
         label="Analysis",
     )
-    _models_opts = _options.get("models", ["tech_note"])
-    model_config_dropdown = mo.ui.dropdown(
-        options=_models_opts,
-        value="tech_note" if "tech_note" in _models_opts else _models_opts[0],
-        label="Model config set",
-    )
 
-    mo.hstack([env_dropdown, staging_dropdown, analysis_dropdown, model_config_dropdown])
-    return analysis_dropdown, env_dropdown, model_config_dropdown, staging_dropdown
+    mo.hstack([env_dropdown, staging_dropdown, analysis_dropdown])
+    return (
+        analysis_dropdown,
+        env_dropdown,
+        staging_dropdown,
+    )
 
 
 @app.cell
@@ -183,14 +168,12 @@ def _(
     env_dropdown,
     get_config,
     mo,
-    model_config_dropdown,
     staging_dropdown,
 ):
     cfg = get_config(
         environment=env_dropdown.value,
         staging=staging_dropdown.value,
         analysis=analysis_dropdown.value,
-        models=model_config_dropdown.value,
         config_dir=config_dir_input.value,
     )
 
@@ -264,15 +247,7 @@ def _(
             mo.ui.table(coords_summary, selection=None),
         ]
     )
-    return (
-        coords,
-        coords_summary,
-        fit_data_root,
-        h2uv_model,
-        input_dir,
-        param_dir,
-        staging_dir,
-    )
+    return input_dir, param_dir, staging_dir
 
 
 @app.cell
@@ -366,21 +341,7 @@ def _(
             mo.ui.table(prereq_df, selection=None),
         ]
     )
-    return (
-        avail_count,
-        blinded_fpath,
-        data_names,
-        jags_fpath,
-        jags_status_str,
-        ndbd_fpath,
-        prereq_df,
-        prereq_rows,
-        source_chain,
-        source_error,
-        source_table,
-        total_count,
-        unblinded_fpath,
-    )
+    return
 
 
 @app.cell
@@ -508,7 +469,7 @@ def _(
             mo.ui.table(plan_df, selection=None),
         ]
     )
-    return cached_count, plan_df, plan_manifest, plan_rows, total_inputs
+    return
 
 
 @app.cell
@@ -688,12 +649,7 @@ def _(
         )
 
     inspect_output
-    return (
-        inspect_output,
-        selected_edges_data,
-        selected_hist_data,
-        selected_meta_data,
-    )
+    return selected_edges_data, selected_hist_data
 
 
 @app.cell
@@ -757,7 +713,7 @@ def _(file_selector, mo, np, plt, selected_edges_data, selected_hist_data):
         )
 
     mo.vstack([mo.md("## 8. Distribution & Projection Visualization"), *plot_view])
-    return (plot_view,)
+    return
 
 
 @app.cell
@@ -865,26 +821,7 @@ def _(
             mo.ui.table(verify_df, selection=None),
         ]
     )
-    return (
-        co_changed,
-        files,
-        p1,
-        p2,
-        p_co_0,
-        p_co_1,
-        p_tl_0,
-        p_tl_1,
-        path_ok,
-        tl_unchanged,
-        u1,
-        u2,
-        u_co_0,
-        u_co_1,
-        u_tl_0,
-        u_tl_1,
-        verification_checks,
-        verify_df,
-    )
+    return
 
 
 if __name__ == "__main__":

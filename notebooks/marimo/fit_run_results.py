@@ -118,23 +118,16 @@ def _(HydraConfigManager, config_dir_input, mo):
         value="base" if "base" in analysis_options else analysis_options[0],
         label="Analysis profile",
     )
-    model_sets = config_options.get("models", ["tech_note"])
-    model_set = mo.ui.dropdown(
-        options=model_sets,
-        value="tech_note" if "tech_note" in model_sets else model_sets[0],
-        label="Model config set",
-    )
 
-    mo.hstack([environment, analysis, model_set])
-    return analysis, environment, model_set
+    mo.hstack([environment, analysis])
+    return analysis, environment
 
 
 @app.cell
-def _(analysis, config_dir_input, environment, get_config, mo, model_set):
+def _(analysis, config_dir_input, environment, get_config, mo):
     cfg = get_config(
         environment=environment.value,
         analysis=analysis.value,
-        models=model_set.value,
         config_dir=config_dir_input.value,
     )
     model_keys = list(cfg.models.keys())

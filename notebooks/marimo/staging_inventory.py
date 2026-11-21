@@ -148,7 +148,7 @@ def _(Path, build_staging_config, cfg, data_root, mo, pd):
     staging_config = build_staging_config(cfg)
     staging_dir = Path(staging_config["outpath"])
 
-    cuts_dict = cfg.staging.get("cuts", {})
+    roi_cfg = staging_config.get("roi", {})
 
     staging_summary = pd.DataFrame(
         [
@@ -156,7 +156,14 @@ def _(Path, build_staging_config, cfg, data_root, mo, pd):
             {"key": "staging_dir", "value": str(staging_dir)},
             {"key": "output tree", "value": staging_config["treename"]},
             {"key": "output columns", "value": ", ".join(staging_config["out_cols"])},
-            {"key": "broad_preselection", "value": str(cuts_dict.get("broad_preselection", "N/A"))},
+            {
+                "key": "staging ROI",
+                "value": (
+                    f"esum=[{roi_cfg.get('esum_min')}, {roi_cfg.get('esum_max')}], "
+                    f"threshold={roi_cfg.get('threshold')}, "
+                    f"shift_padding={roi_cfg.get('shift_padding')}"
+                ),
+            },
             {"key": "combined staging cuts", "value": staging_config["cuts"]},
         ]
     )
