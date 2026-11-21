@@ -28,6 +28,7 @@ from .config_builders import (
     build_ndbd_config,
     build_data_config,
     build_write_config,
+    get_model_cut_dicts,
     get_comp_cfg,
     get_h2uv_model,
     get_jags_path,
@@ -47,6 +48,7 @@ from .config_builders import (
     get_corrmat_path,
 )
 from .toy_config import load_toy_config
+from .model_utils import build_model_grid
 
 __version__ = "0.6.1"
 __all__ = [
@@ -65,6 +67,7 @@ __all__ = [
     "build_ndbd_config",
     "build_data_config",
     "build_write_config",
+    "get_model_cut_dicts",
     "get_comp_cfg",
     "get_h2uv_model",
     "get_jags_path",
@@ -83,4 +86,5 @@ __all__ = [
     "get_input_fname",
     "get_corrmat_path",
     "load_toy_config",
+    "build_model_grid",
 ]

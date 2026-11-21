@@ -24,14 +24,14 @@ import argparse
 from qpym2.cfg.hydra_adapter import get_config
 from qpym2.cfg.config_builders import (
     get_jags_path, get_data_names, get_fit_dir, get_h2uv_model, get_comp_cfg,
-    get_corrmat_path,
+    get_corrmat_path, get_model_cut_dicts,
 )
+from qpym2.cfg.model_utils import build_model_grid
 from qpym2.io import fit as fit_io
 from qpym2.io.fit import read_input
 from qpym2.io.bkg_model import read_mkchain, get_mcsyst_samples
 from qpym2.fit.params import model_cfg, make_priors
 from qpym2.fit import fit as fit
-from qpym2.run.run_toy_fits import _build_model_grid
 
 
 # ---------------------------------------------------------------------------
@@ -259,7 +259,6 @@ def test_prior_generation(cfg, fit_dir, h2uv_model, comp_cfg, mksamples, sigma_s
     mcfg = model_cfg(h2uv_model, co_cut=co_cut,
                      ndbd_cutoff=ndbd_cutoff, co_shift=co_shift)
     fitdir = f"{fit_dir}/{mcfg['dir_name']}"
-    hm = mcfg['h2uv_model']
     shift_suffix = mcfg.get('shift_suffix', '')
 
     data_name, _ = get_data_names(cfg)
@@ -317,6 +316,7 @@ def main():
     # Parse model point parameters
     blinded = _parse_blinded(args.blinded)
     skip_roi = tuple(args.skip_roi) if args.skip_roi else False
+    co_cuts_dict, ndbd_cuts_dict = get_model_cut_dicts(cfg)
 
     # Normalise "None" strings from CLI/TSV to actual None
     co_cut = None if args.co_cut in (None, 'None', 'null') else args.co_cut
@@ -324,11 +324,13 @@ def main():
                    else args.ndbd_cutoff)
 
     # Build the single-point model grid (reuses the same function as toys)
-    fit_models = _build_model_grid(
-        cfg, h2uv_model,
+    fit_models = build_model_grid(
+        h2uv_model,
         co_cuts=[co_cut],
         ndbd_cutoffs=[ndbd_cutoff],
         co_shifts=[args.co_shift],
+        co_cuts_dict=co_cuts_dict,
+        ndbd_cuts_dict=ndbd_cuts_dict,
         skip_roi=skip_roi,
         blinded=blinded,
     )

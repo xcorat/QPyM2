@@ -181,7 +181,6 @@ def build_staging_config(cfg: DictConfig, model_key: Optional[str] = None) -> Di
     outpath = resolve_data_path(cfg, raw_outpath)
 
     source_root_key = getattr(cfg.staging, 'staging_input_root', 'cuore_data_root')
-    bkg = cfg.staging.sources.bkg_mc
     ndbd = cfg.staging.sources.ndbd_mc
     data = cfg.staging.sources.data
     bkg_inpath = resolve_data_path(
@@ -451,6 +450,19 @@ def build_input_config(cfg: DictConfig, model_key: Optional[str] = "default") ->
         'binning': OmegaConf.to_container(model.binning, resolve=True),
         'data_blinded_name': cfg.infrastructure.naming_conventions.data_blinded_name
     }
+
+
+def get_model_cut_dicts(
+    cfg: DictConfig,
+) -> Tuple[Optional[Dict[str, str]], Optional[Dict[str, str]]]:
+    """Extract model cut mappings from the composed configuration."""
+    cuts = getattr(cfg, 'cuts', None)
+    if cuts is None:
+        return None, None
+
+    co_cuts = dict(cuts.co_cuts) if 'co_cuts' in cuts else None
+    ndbd_cuts = dict(cuts.ndbd_cutoff) if 'ndbd_cutoff' in cuts else None
+    return co_cuts, ndbd_cuts
 
 
 def build_write_config(cfg: DictConfig, model_key: Optional[str] = None) -> Dict[str, Any]:

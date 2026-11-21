@@ -17,15 +17,17 @@ import contextlib
 import os
 import sys
 import numpy as np
-import pandas as pd
 
 from qpym2.cfg.hydra_adapter import get_config
-from qpym2.cfg.config_builders import get_fit_dir, get_h2uv_model
+from qpym2.cfg.config_builders import (
+    get_fit_dir, get_h2uv_model, get_model_cut_dicts,
+)
+from qpym2.cfg.model_utils import build_model_grid
 from qpym2.cfg.toy_config import load_toy_config
 from qpym2.utils.logging import start_timer, log_elapsed
 from qpym2.io.csv import task_csv_path, flatten_columns
 from qpym2.run.run_toy_fits import (
-    run_toy_fit, run_sens_fit, run_bias_fit, _build_model_grid,
+    run_toy_fit, run_sens_fit, run_bias_fit,
 )
 
 ENV_TASK_ID_NAME = "SLURM_ARRAY_TASK_ID"
@@ -134,12 +136,15 @@ def main():
         cfg = get_config(environment=args.environment, analysis=args.analysis)
         fit_dir = get_fit_dir(cfg)
         h2uv_model = get_h2uv_model(cfg, model_key=args.model_key)
+        co_cuts_dict, ndbd_cuts_dict = get_model_cut_dicts(cfg)
 
-        fit_models = _build_model_grid(
-            cfg, h2uv_model,
+        fit_models = build_model_grid(
+            h2uv_model,
             co_cuts=[args.co_cut],
             ndbd_cutoffs=[args.ndbd_cutoff],
             co_shifts=[args.co_shift],
+            co_cuts_dict=co_cuts_dict,
+            ndbd_cuts_dict=ndbd_cuts_dict,
         )
         mcfg = fit_models.cfg.values.flatten()[0]
 

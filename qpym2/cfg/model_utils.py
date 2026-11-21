@@ -118,6 +118,67 @@ def build_model_name(
            get_shift_suffix(co_shift, ndbd_shift)
 
 
+def build_model_grid(
+    h2uv_model,
+    co_cuts,
+    ndbd_cutoffs,
+    co_shifts,
+    co_cuts_dict=None,
+    ndbd_cuts_dict=None,
+    skip_roi=False,
+    blinded=False,
+):
+    """Build an xarray dataset of model configurations over a parameter grid.
+
+    Args:
+        h2uv_model: Histogram model used to construct each model configuration.
+        co_cuts: Ordered co-cut keys for the grid.
+        ndbd_cutoffs: Ordered NDBD cutoff keys for the grid.
+        co_shifts: Ordered co-shift values for the grid.
+        co_cuts_dict: Mapping from co-cut keys to cut expressions.
+        ndbd_cuts_dict: Mapping from NDBD cutoff keys to cut expressions.
+        skip_roi: ROI to skip, or ``False``.
+        blinded: Whether the generated model configurations are blinded.
+
+    Returns:
+        An xarray Dataset with a ``cfg`` variable containing model configurations.
+
+    The coordinate order and vectorized construction preserve the iteration
+    order used by the existing run-module grid builder.
+    """
+    import xarray as xr
+
+    from qpym2.fit.params import model_cfg
+
+    fit_models = xr.Dataset(
+        coords={
+            'ndbd_cutoff': ndbd_cutoffs,
+            'co_cuts': co_cuts,
+            'co_shift': co_shifts,
+        },
+    )
+
+    smooth = getattr(h2uv_model, 'smooth', True)
+    fit_models['cfg'] = xr.apply_ufunc(
+        lambda coc, ndc, cos: model_cfg(
+            h2uv_model,
+            co_cut=coc,
+            ndbd_cutoff=ndc,
+            co_shift=cos,
+            skip_roi=skip_roi,
+            blinded=blinded,
+            smooth=smooth,
+            co_cuts_dict=co_cuts_dict,
+            ndbd_cuts_dict=ndbd_cuts_dict,
+        ),
+        fit_models.co_cuts,
+        fit_models.ndbd_cutoff,
+        fit_models.co_shift,
+        vectorize=True,
+    )
+    return fit_models
+
+
 def get_model_dir_from_config(cfg: DictConfig, model_key: Optional[str] = None) -> str:
     """
     Extract model directory name from Hydra configuration.

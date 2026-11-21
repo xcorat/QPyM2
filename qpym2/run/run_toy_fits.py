@@ -14,21 +14,20 @@ Usage:
 import argparse
 import numpy as np
 import pandas as pd
-import xarray as xr
 
 from qpym2.cfg.hydra_adapter import get_config
 from qpym2.cfg.config_builders import (
-    get_fit_dir, get_h2uv_model, get_data_names
+    get_fit_dir, get_h2uv_model, get_model_cut_dicts,
 )
+from qpym2.cfg.model_utils import build_model_grid
 from qpym2.cfg.params_grid import ALL_CO_CUTS, ALL_NDBD_CUTS, ALL_CO_SHIFTS
-from qpym2.utils.mathy import get_mode, find_mode
+from qpym2.utils.mathy import get_mode
 from qpym2.utils.logging import debug
 from qpym2.io import fit as fit_io
 from qpym2.io.toys import write_toys
 from qpym2.io.csv import append_csv, flatten_columns
 from qpym2.fit.posterior_checks import toy_fits, sens_fits, bias_fits
 from qpym2.fit.results import _get_stats
-from qpym2.fit.params import model_cfg
 
 
 # --- Core fit functions -------------------------------------------------------
@@ -234,53 +233,6 @@ def run_bias_fit(mcfg, fit_dir, n=1, signal_comp='ndbd',
 
 # --- Entry points using Hydra config -----------------------------------------
 
-def _build_model_grid(cfg, h2uv_model, co_cuts, ndbd_cutoffs, co_shifts,
-                      skip_roi=False, blinded=False):
-    """Build an xarray Dataset of model_cfg dicts over a parameter grid.
-
-    Uses ``model_cfg`` with cut dicts extracted from the Hydra config.
-
-    Args:
-        cfg: Hydra DictConfig.
-        h2uv_model: H2UV model object / dict.
-        co_cuts: List of co calibration cut keys (or None).
-        ndbd_cutoffs: List of ndbd cutoff keys (or None).
-        co_shifts: List of co shift values.
-        skip_roi: ROI to skip (False or tuple).
-        blinded: Blinding flag.
-
-    Returns:
-        xr.Dataset with a ``'cfg'`` variable.
-    """
-    co_cuts_dict = dict(cfg.cuts.co_cuts) if 'cuts' in cfg and 'co_cuts' in cfg.cuts else None
-    ndbd_cuts_dict = dict(cfg.cuts.ndbd_cutoff) if 'cuts' in cfg and 'ndbd_cutoff' in cfg.cuts else None
-
-    fit_models = xr.Dataset(
-        coords={
-            'ndbd_cutoff': ndbd_cutoffs,
-            'co_cuts': co_cuts,
-            'co_shift': co_shifts,
-        },
-    )
-
-    smooth = getattr(h2uv_model, 'smooth', True)
-
-    fit_models['cfg'] = xr.apply_ufunc(
-        lambda coc, ndc, cos: model_cfg(
-            h2uv_model,
-            co_cut=coc,
-            ndbd_cutoff=ndc,
-            co_shift=cos,
-            skip_roi=skip_roi,
-            blinded=blinded,
-            smooth=smooth,
-            co_cuts_dict=co_cuts_dict,
-            ndbd_cuts_dict=ndbd_cuts_dict),
-        fit_models.co_cuts, fit_models.ndbd_cutoff, fit_models.co_shift,
-        vectorize=True)
-
-    return fit_models
-
 
 def parse_args():
     """Parse command line arguments."""
@@ -329,17 +281,21 @@ def main():
     # Derive paths and model from config
     fit_dir = get_fit_dir(cfg)
     h2uv_model = get_h2uv_model(cfg, model_key=args.model_key)
-
-    from qpym2.utils.logging import DEBUG
-    DEBUG = 0
+    co_cuts_dict, ndbd_cuts_dict = get_model_cut_dicts(cfg)
 
     # Parameter grid — matches old main_all_shifts default
     co_cuts      = ALL_CO_CUTS[3:4]    # ['gamma10_v150']
     ndbd_cutoffs = ALL_NDBD_CUTS[2:3]  # ['u1740']
     co_shifts    = ALL_CO_SHIFTS
 
-    fit_models = _build_model_grid(cfg, h2uv_model, co_cuts, ndbd_cutoffs,
-                                   co_shifts)
+    fit_models = build_model_grid(
+        h2uv_model,
+        co_cuts,
+        ndbd_cutoffs,
+        co_shifts,
+        co_cuts_dict=co_cuts_dict,
+        ndbd_cuts_dict=ndbd_cuts_dict,
+    )
 
     n = args.n
     for mcfg in fit_models.cfg.values.flatten():
