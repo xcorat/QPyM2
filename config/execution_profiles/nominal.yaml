@@ -1,0 +1,25 @@
+# @package _global_
+# Run and batch execution defaults. Model-specific fit settings stay with models.
+
+fit:
+  save_trace: false
+
+run:
+  sampler:
+    chains: 8
+    draws: 20000
+    tune: 1000
+    target_accept: 0.9
+  single_core: false
+
+execution:
+  batch:
+    account: m2812
+    qos: regular
+    constraint: cpu
+    tasks: 1
+    cpus_per_task: 1
+    time_limit: "04:00:00"
+    job_name: qpym2-job
+    stdout: "staging_%j.out"
+    stderr: "staging_%j.err"

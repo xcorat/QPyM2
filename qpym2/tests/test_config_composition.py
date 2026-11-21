@@ -23,6 +23,13 @@ def test_default_config_composition():
     assert cfg.staging.staging_input_root == "cuore_data_root"
     assert cfg.qroot.output_tree_name == "uvtree"
     assert cfg.qroot.tree_name == "outTree"
+    model = cfg.models.tech_note_200
+    assert model.smoothing.enabled is True
+    assert model.smoothing.kernel == "k5b"
+    assert model.smoothing.iterations == 1
+    assert model.prior_width == "5sig"
+    assert model.mkchain_samples == 100
+    assert cfg.run.sampler.chains == 8
 
 
 def test_staging_config_decoupled_from_roi():

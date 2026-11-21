@@ -5,6 +5,7 @@ defaults:
   - environments: local
   - staging: default
   - analysis: base
+  - execution_profiles: nominal
   - _self_
 
 pipeline:

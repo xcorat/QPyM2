@@ -1,7 +1,8 @@
 """Hydra Configuration Adapter for QPyM2 (v0.6).
 
-Provides a simple interface for loading Hydra configs across the unified 4-tier
-hierarchy: environments, staging, analysis, and models.
+Provides a simple interface for loading Hydra configs across the environment,
+staging, analysis, and execution-profile groups. Named models currently live in
+the analysis configuration.
 Uses Hydra's compose API for programmatic config loading without decorators.
 
 Usage:
@@ -15,7 +16,7 @@ Usage:
         environment="nersc",
         staging="default",
         analysis="base",
-        models="tech_note"
+        execution_profile="nominal"
     )
 """
 
@@ -190,6 +191,7 @@ class HydraConfigManager:
         config_name: str = "config",
         config_dir: Union[str, Path, None] = None,
         data_dir: Union[str, Path, None] = None,
+        execution_profile: Optional[str] = None,
     ) -> DictConfig:
         """
         Load configuration with optional overrides.
@@ -226,6 +228,8 @@ class HydraConfigManager:
             override_list.append(f"staging={staging}")
         if analysis is not None:
             override_list.append(f"analysis={analysis}")
+        if execution_profile is not None:
+            override_list.append(f"execution_profiles={execution_profile}")
         if hyperparams is not None:
             logger.debug("hyperparams argument is deprecated and ignored.")
         
@@ -275,6 +279,7 @@ class HydraConfigManager:
             'environments': _list_subdir('environments'),
             'staging': _list_subdir('staging'),
             'analysis': _list_subdir('analysis'),
+            'execution_profiles': _list_subdir('execution_profiles'),
         }
 
     @classmethod
@@ -285,6 +290,7 @@ class HydraConfigManager:
             'environment': None,
             'staging': None,
             'analysis': None,
+            'execution_profile': None,
         }
         if not config_file.exists():
             return defaults
@@ -300,6 +306,8 @@ class HydraConfigManager:
                             defaults['staging'] = v
                         elif k == 'analysis':
                             defaults['analysis'] = v
+                        elif k == 'execution_profiles':
+                            defaults['execution_profile'] = v
         except Exception:
             pass
 
@@ -315,6 +323,7 @@ def get_config(
     config_name: str = "config",
     config_dir: Union[str, Path, None] = None,
     data_dir: Union[str, Path, None] = None,
+    execution_profile: Optional[str] = None,
 ) -> DictConfig:
     """Shortcut for HydraConfigManager.get_config()."""
     return HydraConfigManager.get_config(
@@ -326,4 +335,5 @@ def get_config(
         config_name=config_name,
         config_dir=config_dir,
         data_dir=data_dir,
+        execution_profile=execution_profile,
     )

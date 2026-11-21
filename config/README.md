@@ -2,7 +2,8 @@
 
 QPyM2 uses [Hydra](https://hydra.cc/) + [OmegaConf](https://omegaconf.readthedocs.io/) loaded programmatically via `qpym2.cfg.hydra_adapter.HydraConfigManager`.
 
-Configuration is structured into four explicit, decoupled tiers that compose together into a complete analysis configuration.
+Configuration is structured into decoupled Hydra groups that compose together
+into a complete analysis configuration.
 
 ---
 
@@ -18,9 +19,9 @@ config/
 ├── staging/                 # Tier 2: Staging data contract
 │   └── default.yaml         # Raw-to-staged transform contract (cuts, source mappings)
 ├── analysis/                # Tier 3: Physics baseline & conventions
-│   └── base.yaml            # Baseline background component groupings and standard cuts
-└── models/                  # Tier 4: Physics models & ROI
-    └── tech_note.yaml       # Named analysis models (tech_note_200, tech_note_250, etc.)
+│   └── base.yaml            # Baseline cuts, component groupings, and named models
+└── execution_profiles/      # Run/sampler and batch execution defaults
+    └── nominal.yaml         # Default PyMC and SLURM settings
 ```
 
 ### 1. Environments (`config/environments/`)
@@ -41,15 +42,11 @@ Defines the data transformation contract to produce staged ROOT `uvtree` files f
 
 ### 3. Analysis (`config/analysis/`)
 Defines the baseline physical definitions and standard cut options:
-- **`base.yaml`**: Baseline background MC component groupings (`co60`, `u238`, `th232`, `others`) and standard cuts dictionary (`co_cuts: {v150, gamma10, gamma10_v150}`, `ndbd_cutoff: {u1740, u1775}`).
+- **`base.yaml`**: Baseline background MC component groupings (`co60`, `u238`, `th232`, `others`), standard cuts dictionaries, and named model settings. Smoothing, prior width, and JAGS chain sample count are model-owned.
 
-### 4. Models (`config/models/`)
-Defines statistical fit models and energy regions of interest (ROI):
-- **`tech_note.yaml`**: Contains named model points:
-  - `tech_note_200`: `threshold: 200`, `bin_size: 2.5`, `esum_min: 2400`, `esum_max: 2570`.
-  - `tech_note_250`: `threshold: 250`, `bin_size: 1.0`, `esum_min: 2400`, `esum_max: 2570`.
-  - `tech_note_150`: `threshold: 150`, `bin_size: 1.0`, `esum_min: 2400`, `esum_max: 2570`.
-  - `tech_note_3comp`: Merged background grouping variation (`u_th` component).
+### 4. Execution profiles (`config/execution_profiles/`)
+Defines defaults for sampling and execution resources:
+- **`nominal.yaml`**: PyMC sampler settings, trace saving default, and batch/SLURM resource and log-name defaults. It does not own model smoothing or prior-generation settings.
 
 ---
 
@@ -69,7 +66,8 @@ QPyM2 loads configurations programmatically without `@hydra.main` decorators:
 ```python
 from qpym2.cfg.hydra_adapter import HydraConfigManager, get_config
 
-# Load default composition (environments=local, staging=default, analysis=base, models=tech_note)
+# Load default composition (environments=local, staging=default, analysis=base,
+# execution_profiles=nominal)
 cfg = HydraConfigManager.get_config()
 
 # Load with environment and CLI-style overrides
@@ -77,6 +75,9 @@ cfg = HydraConfigManager.get_config(
     environment="nersc",
     overrides=["models.tech_note_200.binning.bin_size=1.0"]
 )
+
+# Select a different execution profile
+cfg = HydraConfigManager.get_config(execution_profile="nominal")
 ```
 
 ## Helper Bridges (`qpym2.cfg.config_builders`)

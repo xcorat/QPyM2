@@ -8,6 +8,7 @@ import pytest
 from omegaconf import OmegaConf
 
 from qpym2.studies.config import (
+    HydraConfigManager,
     resolve_study_dir,
     find_study_config_file,
     load_study_config,
@@ -44,8 +45,17 @@ def test_find_study_config_file(tmp_path):
     assert find_study_config_file(study_dir) == cfg_file
 
 
-def test_load_study_config_and_overrides(tmp_path):
+def test_load_study_config_and_overrides(tmp_path, monkeypatch):
     """Verify loading study config with defaults inheritance and OmegaConf merging."""
+    original_get_config = HydraConfigManager.get_config
+    selected_profiles = []
+
+    def capture_execution_profile(**kwargs):
+        selected_profiles.append(kwargs.get("execution_profile"))
+        return original_get_config(**kwargs)
+
+    monkeypatch.setattr(HydraConfigManager, "get_config", capture_execution_profile)
+
     study_dir = tmp_path / "shift_study"
     study_dir.mkdir()
 
@@ -60,6 +70,7 @@ defaults:
   environment: local
   staging: default
   analysis: base
+  execution_profile: nominal
   models: tech_note
   model_key: tech_note_200
 
@@ -82,6 +93,8 @@ sweep:
     # Verify base config was loaded and retained
     assert cfg.infrastructure.data_root is not None
     assert cfg.staging.version is not None
+    assert cfg.run.sampler.chains == 8
+    assert selected_profiles == ["nominal"]
 
 
 def test_study_config_auxiliary_yaml_overrides(tmp_path):
@@ -322,4 +335,3 @@ def test_study_check_fits_and_collect_results(tmp_path, monkeypatch):
     # Verify results.csv and SQLite DB exist
     assert (study_dir / "results.csv").is_file()
     assert (study_dir / "test_fits.sqlite").is_file()
-

@@ -123,7 +123,7 @@ def load_study_config(
     1. Resolves the study directory and locates primary configuration file.
     2. Reads the study config YAML.
     3. Inspects 'defaults' section to determine base configuration tiers
-       (environment, staging, analysis).
+       (environment, staging, analysis, execution profile).
     4. Loads base configuration using HydraConfigManager.
     5. Disables Hydra struct locking (OmegaConf.set_struct) to allow custom keys.
     6. Loads any auxiliary YAML files in study folder as intermediate overrides.
@@ -147,12 +147,14 @@ def load_study_config(
     env_name = defaults.get("environment") if defaults else None
     staging_name = defaults.get("staging") if defaults else None
     analysis_name = defaults.get("analysis") if defaults else None
+    execution_profile = defaults.get("execution_profile") if defaults else None
 
     # 2. Load base Hydra configuration
     base_cfg = HydraConfigManager.get_config(
         environment=env_name,
         staging=staging_name,
         analysis=analysis_name,
+        execution_profile=execution_profile,
     )
 
     # Allow custom keys in base configuration
