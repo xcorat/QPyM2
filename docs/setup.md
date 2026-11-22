@@ -40,7 +40,7 @@ The core analysis code uses dependencies declared in `environment.yml`:
 ## Running tests
 
 ```bash
-# Pure tests — no external data or ROOT required (67 passing tests)
+# Pure tests — no external NERSC data required
 pytest -m "not integration"
 
 # Integration tests — require the configured environment and NERSC data
@@ -49,15 +49,15 @@ pytest -m integration
 
 ## Smoke test
 
-Run one stage locally before submitting to SLURM (activate environment first):
+Run no-write previews locally before executing writes or submitting to SLURM (activate environment first):
 
 ```bash
 source ./activate.sh
 
 python -m qpym2.run.run_create_staging -e local
-python -m qpym2.run.run_create_input   -e local
-python -m qpym2.run.run_single_fit -e local \
-    --co-cut None --ndbd-cutoff None --co-shift 0.0 --chains 8 --draws 20000
+python -m qpym2.run.run_create_storage_inputs -e local -a base -m tech_note_200 --dry-run
+python -m qpym2.run.run_single_storage_fit -e local -a base -m tech_note_200 --co-shift 0.0 --dry-run
+python -m qpym2.run.run_study --study-dir studies/example_co_shift --check-inputs
 ```
 
 For the HPC workflow see [`scripts/README.md`](../scripts/README.md).

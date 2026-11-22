@@ -4,6 +4,7 @@ Does not require external NERSC datasets, live ROOT data, or PyROOT.
 """
 
 import json
+from pathlib import Path
 from unittest.mock import patch
 
 import matplotlib
@@ -12,8 +13,12 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
-from omegaconf import OmegaConf
 
+from qpym2.cfg.layout import Layout
+from qpym2.cfg.load import Config
+from qpym2.cfg.model import Model
+from qpym2.cfg.run import Run
+from qpym2.cfg.staging import Staging
 from qpym2.studies.marginalize import run_marginalization
 from qpym2.studies.point import StudyPoint
 from qpym2.studies.study import Study
@@ -24,6 +29,36 @@ from qpym2.studies.syst_co_shift import (
     plot_co_shift_parabola,
 )
 from qpym2.syst.io import load_syst_result
+
+
+def _make_cfg(tmp_path: Path) -> Config:
+    paths = Layout(
+        data_root=tmp_path,
+        cuore_data_root=tmp_path / "cuore",
+        staging=tmp_path / "staging",
+        fit=tmp_path / "fit",
+        fit_data=tmp_path / "fit_data",
+        plots=tmp_path / "plots",
+        bm_dir=tmp_path / "bm",
+        bkg_mc=tmp_path / "bkg",
+        ndbd_mc=tmp_path / "ndbd",
+        jags=tmp_path / "dummy_jags.h5",
+    )
+    model = Model(
+        key="tech_note_200",
+        name="hmu_tech_note",
+        roi=(2400.0, 2570.0),
+        threshold=200.0,
+        bin_size=2.5,
+        components=({"name": "co60", "filter_regex": "co60"},),
+    )
+    return Config(
+        paths=paths,
+        stage=Staging(),
+        model=model,
+        run=Run(),
+        models={"tech_note_200": model},
+    )
 
 
 class MockPosteriorVar:
@@ -126,25 +161,25 @@ def test_collect_syst_co_shift_end_to_end(tmp_path):
         StudyPoint(point_id="p3_co_shift_1.2", task_id=3, co_shift=1.2),
     ]
 
-    cfg = OmegaConf.create(
-        {
-            "study": {"name": "test_co_shift_study", "type": "syst"},
-            "reference": {"co_shift": 1.0, "co_cut": "gamma10_v150", "ndbd_cutoff": "u1740"},
-            "syst": {
-                "category": "co_shift",
-                "reference_co_shift": 1.0,
-                "bias_calibration": str(calib_file),
-                "estimator": "mode",
-                "lp_var": "pik",
-            },
-            "infrastructure": {
-                "data_root": str(tmp_path),
-                "output_paths": {"fit_data_dir": str(tmp_path / "fit_data")},
-            },
-        }
-    )
+    spec = {
+        "study": {"name": "test_co_shift_study", "type": "syst"},
+        "reference": {"co_shift": 1.0, "co_cut": "gamma10_v150", "ndbd_cutoff": "u1740"},
+        "syst": {
+            "category": "co_shift",
+            "reference_co_shift": 1.0,
+            "bias_calibration": str(calib_file),
+            "estimator": "mode",
+            "lp_var": "pik",
+        },
+    }
 
-    study = Study(name="test_co_shift_study", study_dir=study_dir, points=points, cfg=cfg)
+    study = Study(
+        name="test_co_shift_study",
+        study_dir=study_dir,
+        points=points,
+        cfg=_make_cfg(tmp_path),
+        spec=spec,
+    )
 
     # Generate synthetic traces
     rng = np.random.default_rng(42)
@@ -180,15 +215,19 @@ def test_collect_syst_co_shift_end_to_end(tmp_path):
         nc_f.write_text("fake nc")
         dummy_nc_files.append(nc_f)
 
-    def mock_get_fit_hash(self, point_cfg):
+    def mock_get_fit_spec(self, *args, **kwargs):
+        fit_prefix = study_dir / f"fit_dummy_{self.point_id}"
         return {
             "output_uuid": f"dummy_{self.point_id}",
-            "fit_prefix": study_dir / f"fit_dummy_{self.point_id}",
+            "fit_prefix": str(fit_prefix),
+            "h5_path": f"{fit_prefix}.h5",
+            "nc_path": f"{fit_prefix}.nc",
+            "output_dir": str(study_dir),
         }
 
     with (
         patch("arviz.from_netcdf", side_effect=mock_from_netcdf),
-        patch.object(StudyPoint, "get_fit_hash", mock_get_fit_hash),
+        patch.object(StudyPoint, "get_fit_spec", mock_get_fit_spec),
     ):
         res = collect_syst_co_shift(study, verbose=True)
 
@@ -246,33 +285,32 @@ def test_co_shift_integration_with_marginalize(tmp_path):
         json.dump(co_shift_summary, f)
 
     # Configure master rate study referencing the co_shift study
-    rate_cfg = OmegaConf.create(
-        {
-            "study": {"name": "example_syst_rate", "type": "syst_rate"},
-            "systematics": {
-                "co_shift": {
-                    "source": str(co_shift_dir),
-                    "delta_right": 9.99,  # Should be overridden by summary file
-                    "delta_left": -9.99,
-                },
-                "bias_corr": {"delta_right": 0.30, "delta_left": -0.04},
+    rate_spec = {
+        "study": {"name": "example_syst_rate", "type": "syst_rate"},
+        "systematics": {
+            "co_shift": {
+                "source": str(co_shift_dir),
+                "delta_right": 9.99,  # Should be overridden by summary file
+                "delta_left": -9.99,
             },
-            "marginalisation": {
-                "exposure": 1038.4,
-                "eff_mc": 0.04,
-                "psa_mean": 0.99,
-                "psa_sig": 0.01,
-                "n_smear": 5000,
-                "rng_seed": 42,
-            },
-        }
-    )
+            "bias_corr": {"delta_right": 0.30, "delta_left": -0.04},
+        },
+        "marginalisation": {
+            "exposure": 1038.4,
+            "eff_mc": 0.04,
+            "psa_mean": 0.99,
+            "psa_sig": 0.01,
+            "n_smear": 5000,
+            "rng_seed": 42,
+        },
+    }
 
     rate_study = Study(
         name="example_syst_rate",
         study_dir=rate_study_dir,
         points=[StudyPoint(point_id="nominal", task_id=0, co_shift=1.0)],
-        cfg=rate_cfg,
+        cfg=_make_cfg(tmp_path),
+        spec=rate_spec,
     )
 
     rng = np.random.default_rng(42)

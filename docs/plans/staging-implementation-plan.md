@@ -30,9 +30,7 @@ input and systematic code.
 
 ## Current findings
 
-- `qpym2/run/run_create_staging.py` was deprecated and has been moved to
-  `qpym2/run/run_create_staging_deprecated.py`. Its useful behavior can be
-  consulted for parity, but it is not the target API.
+- `qpym2/run/run_create_staging.py` was replaced by the modern staging implementation (the deprecated implementation has since been retired and removed from the repository).
 - `config/staging/default.yaml` already owns common staging cuts, the output
   tree/columns, and source roles. `build_staging_config()` in
   `qpym2/cfg/config_builders.py` resolves this contract without selecting a
@@ -216,8 +214,7 @@ their behavior.
 - Replacing ROOT with Parquet or changing downstream staging readers.
 - Moving stage files into a new directory hierarchy or requiring consumers to
   resolve a `staging_id`; those changes need a separate migration plan.
-- Removing `run_create_staging_deprecated.py` before the replacement passes
-  parity checks and the old implementation is no longer needed as a reference.
+- Retaining any unverified legacy staging code after parity checks pass.
 
 ## Review checkpoints
 

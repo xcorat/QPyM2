@@ -19,8 +19,10 @@ Implements the path contract:
         plots/
 """
 
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Dict, Tuple, Union
+from typing import Dict, Iterator, Optional, Tuple, Union
+import uuid
 
 
 def format_roi_dir(esum_min: Union[int, float], esum_max: Union[int, float]) -> str:
@@ -79,14 +81,59 @@ def get_data_path(input_dir: Union[str, Path], blinded: bool = False) -> Path:
     return Path(input_dir) / fname
 
 
+def get_fit_prefix(
+    output_dir: Union[str, Path],
+    output_uuid: str,
+    suffix: Optional[str] = None,
+) -> Path:
+    """Return path prefix for fit result files (without extension)."""
+    name = f"fit_{output_uuid}_{suffix}" if suffix else f"fit_{output_uuid}"
+    return Path(output_dir) / name
+
+
 def get_fit_path(
     output_dir: Union[str, Path],
     output_uuid: str,
     ext: str = ".h5",
+    suffix: Optional[str] = None,
 ) -> Path:
-    """Return path for fit result file (fit_<output_UUID>.h5 or fit_<output_UUID>.nc)."""
+    """Return path for fit result file (fit_<output_UUID>[_<suffix>].h5 or .nc)."""
+    prefix = get_fit_prefix(output_dir, output_uuid, suffix=suffix)
     clean_ext = ext if ext.startswith('.') else f".{ext}"
-    return Path(output_dir) / f"fit_{output_uuid}{clean_ext}"
+    return Path(f"{prefix}{clean_ext}")
+
+
+def strip_fit_suffix(path_prefix: Union[str, Path]) -> Path:
+    """Strip a trailing ``.h5`` or ``.nc`` suffix without truncating dotted stems."""
+    p = Path(path_prefix)
+    if p.suffix in (".h5", ".nc"):
+        return Path(str(p)[: -len(p.suffix)])
+    return p
+
+
+def fit_artifact_paths(path_prefix: Union[str, Path]) -> Tuple[Path, Path]:
+    """Return ``(h5_path, nc_path)`` for a fit prefix or artifact path."""
+    base = strip_fit_suffix(path_prefix)
+    return Path(f"{base}.h5"), Path(f"{base}.nc")
+
+
+def ensure_parent_dir(path: Union[str, Path]) -> Path:
+    """Ensure the parent directory of ``path`` exists and return ``Path(path)``."""
+    p = Path(path)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    return p
+
+
+@contextmanager
+def atomic_temp_path(target: Union[str, Path], suffix: str = "") -> Iterator[Path]:
+    """Yield a unique sibling temporary path and remove it if left behind."""
+    dest = ensure_parent_dir(target)
+    clean_suffix = suffix if (not suffix or suffix.startswith(".")) else f".{suffix}"
+    tmp = dest.with_name(f".{dest.name}.{uuid.uuid4().hex}.tmp{clean_suffix}")
+    try:
+        yield tmp
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 def get_study_dir(fit_data_root: Union[str, Path], study_name: str) -> Path:

@@ -7,10 +7,44 @@ Does not require external NERSC datasets, live ROOT data, or PyROOT.
 from pathlib import Path
 import numpy as np
 import pandas as pd
-from omegaconf import OmegaConf
 
+from qpym2.cfg.layout import Layout
+from qpym2.cfg.load import Config
+from qpym2.cfg.model import Model
+from qpym2.cfg.run import Run
+from qpym2.cfg.staging import Staging
 from qpym2.studies.point import StudyPoint
 from qpym2.studies.study import Study
+
+
+def _make_cfg(tmp_path: Path) -> Config:
+    paths = Layout(
+        data_root=tmp_path,
+        cuore_data_root=tmp_path / "cuore",
+        staging=tmp_path / "staging",
+        fit=tmp_path / "fit",
+        fit_data=tmp_path / "fit_data",
+        plots=tmp_path / "plots",
+        bm_dir=tmp_path / "bm",
+        bkg_mc=tmp_path / "bkg",
+        ndbd_mc=tmp_path / "ndbd",
+        jags=tmp_path / "dummy_jags.h5",
+    )
+    model = Model(
+        key="tech_note_200",
+        name="hmu_tech_note",
+        roi=(2400.0, 2570.0),
+        threshold=200.0,
+        bin_size=2.5,
+        components=({"name": "co60", "filter_regex": "co60"},),
+    )
+    return Config(
+        paths=paths,
+        stage=Staging(),
+        model=model,
+        run=Run(),
+        models={"tech_note_200": model},
+    )
 
 
 class MockPosteriorVar:
@@ -95,9 +129,11 @@ def test_study_point_run_bias_toys_with_mock(tmp_path, monkeypatch):
         samples = np.random.normal(loc=25.0, scale=3.0, size=500)
         return MockTrace(samples)
 
-    dummy_cfg = OmegaConf.create({})
+    cfg = _make_cfg(tmp_path)
     csv_path = point.run_bias_toys(
-        cfg=dummy_cfg,
+        paths=cfg.paths,
+        stage=cfg.stage,
+        model=cfg.model,
         study_dir=study_dir,
         n_toys=4,
         bias_min=10.0,
@@ -172,9 +208,10 @@ def test_study_collect_bias_results(tmp_path):
 
     study = Study(
         name="test_bias_study",
-        cfg=OmegaConf.create({"bias": {"xmin": 12.0}}),
+        cfg=_make_cfg(tmp_path),
         points=[p0, p1],
         study_dir=study_dir,
+        spec={"bias": {"xmin": 12.0}},
     )
 
     out = study.collect_bias_results(xmin=12.0, verbose=False)

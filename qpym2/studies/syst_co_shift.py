@@ -9,11 +9,8 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 
-from qpym2.cfg.config_builders import get_fit_data_dir
 from qpym2.fit.bias import apply_bias_correction
 from qpym2.plotting.syst_posterior import plot_multi_posterior_overlay, plot_posterior_comparison
-from qpym2.storage import fits as storage_fits
-from qpym2.storage import paths as storage_paths
 from qpym2.storage.study import record_study_point
 from qpym2.studies._common import (
     extract_logp_mode,
@@ -139,29 +136,17 @@ def check_syst_co_shift(study: Any) -> pd.DataFrame:
     output_dir = None
 
     for p in study.points:
-        try:
-            coords, _, _, _ = storage_fits.resolve_storage_coords(study.cfg, model_key=p.model_key)
-            fit_data_root = get_fit_data_dir(study.cfg)
-            param_dir = storage_paths.get_parameter_dir(
-                fit_data_root=fit_data_root,
-                roi=coords["roi"],
-                threshold=coords["threshold"],
-                coord=coords["coord"],
-                bin_size=coords["bin_size"],
-            )
-            output_dir = storage_paths.get_output_dir(param_dir)
-        except Exception:
-            pass
-
-        fit_info = p.get_fit_hash(study.cfg)
-        if isinstance(fit_info, tuple):
-            _, output_uuid, fit_prefix, _ = fit_info
-        else:
-            output_uuid = fit_info["output_uuid"]
-            fit_prefix = fit_info["fit_prefix"]
-
-        h5_path = Path(str(fit_prefix) + ".h5")
-        nc_path = Path(str(fit_prefix) + ".nc")
+        output_dir = None
+        fit_info = p.get_fit_spec(
+            paths=study.cfg.paths,
+            stage=study.cfg.stage,
+            model=study.cfg.get_model(p.model_key),
+            run=study.cfg.run,
+        )
+        output_uuid = fit_info["output_uuid"]
+        output_dir = Path(fit_info["output_dir"])
+        h5_path = Path(fit_info["h5_path"])
+        nc_path = Path(fit_info["nc_path"])
 
         is_fitted = h5_path.exists()
         has_trace = nc_path.exists()
@@ -211,15 +196,25 @@ def run_syst_co_shift(
     verbose: bool = True,
 ) -> Dict[str, Any]:
     """Execute any pending MCMC fits across the study points, ensuring traces are saved."""
+    eff_run = study.section_run(
+        "syst",
+        chains=chains,
+        draws=draws,
+        tune=tune,
+        target_accept=target_accept,
+        save_trace=True,
+    )
     results = {}
     for p in study.points:
-        fit_info = p.get_fit_hash(study.cfg)
-        if isinstance(fit_info, tuple):
-            _, output_uuid, fit_prefix, _ = fit_info
-        else:
-            output_uuid = fit_info["output_uuid"]
-            fit_prefix = fit_info["fit_prefix"]
-        nc_path = Path(str(fit_prefix) + ".nc")
+        model = study.cfg.get_model(p.model_key)
+        fit_info = p.get_fit_spec(
+            paths=study.cfg.paths,
+            stage=study.cfg.stage,
+            model=model,
+            run=eff_run,
+        )
+        output_uuid = fit_info["output_uuid"]
+        nc_path = Path(fit_info["nc_path"])
 
         if not force and nc_path.exists():
             if verbose:
@@ -230,14 +225,13 @@ def run_syst_co_shift(
         if verbose:
             print(f"[{p.point_id}] Running MCMC fit with trace for co_shift={p.co_shift} keV...")
 
-        res = p.run_storage_fit(
-            study.cfg,
-            chains=chains or 8,
-            draws=draws or 20000,
-            tune=tune or 1000,
-            target_accept=target_accept or 0.9,
-            save_trace=True,
+        res = p.run_fit(
+            paths=study.cfg.paths,
+            stage=study.cfg.stage,
+            model=model,
+            run=eff_run,
             force=force,
+            study_dir=study.study_dir,
             verbose=verbose,
         )
         results[p.point_id] = res
@@ -258,19 +252,16 @@ def collect_syst_co_shift(
 
     and extract signed HDI edge deltas against the nominal reference shift.
     """
-    scfg = getattr(study.cfg, "syst", None)
-    _lp_var = getattr(scfg, "lp_var", lp_var) if scfg else lp_var
-    _estimator = getattr(scfg, "estimator", estimator) if scfg else estimator
+    ssec = study.section("syst")
+    ref_sec = study.section("reference")
+    _lp_var = ssec.get("lp_var", lp_var)
+    _estimator = ssec.get("estimator", estimator)
 
     _ref_shift = reference_shift
-    if _ref_shift is None and scfg and hasattr(scfg, "reference_co_shift"):
-        _ref_shift = float(scfg.reference_co_shift)
-    if (
-        _ref_shift is None
-        and hasattr(study.cfg, "reference")
-        and hasattr(study.cfg.reference, "co_shift")
-    ):
-        _ref_shift = float(study.cfg.reference.co_shift)
+    if _ref_shift is None and ssec.get("reference_co_shift") is not None:
+        _ref_shift = float(ssec["reference_co_shift"])
+    if _ref_shift is None and ref_sec.get("co_shift") is not None:
+        _ref_shift = float(ref_sec["co_shift"])
     if _ref_shift is None:
         _ref_shift = 1.0
 
@@ -298,12 +289,14 @@ def collect_syst_co_shift(
             pass
 
     for p in shift_points:
-        fit_info = p.get_fit_hash(study.cfg)
-        if isinstance(fit_info, tuple):
-            _, _, fit_prefix, _ = fit_info
-        else:
-            fit_prefix = fit_info["fit_prefix"]
-        nc_path = Path(str(fit_prefix) + ".nc")
+        fit_info = p.get_fit_spec(
+            paths=study.cfg.paths,
+            stage=study.cfg.stage,
+            model=study.cfg.get_model(p.model_key),
+            run=study.cfg.run,
+        )
+        fit_prefix = Path(fit_info["fit_prefix"])
+        nc_path = Path(fit_info["nc_path"])
 
         if not nc_path.exists() and p.co_shift in results_uuid_map:
             alt_uuid = results_uuid_map[p.co_shift]
@@ -351,7 +344,7 @@ def collect_syst_co_shift(
             study_dir=study.study_dir,
             point_id=p.point_id,
             co_shift=s_val,
-            cfg=study.cfg,
+            spec=study.spec,
         )
         bc_arr = apply_bias_correction(raw_arr, popt) if popt is not None else raw_arr
         bc_posts.append(bc_arr)

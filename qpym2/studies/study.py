@@ -10,8 +10,9 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Union
 import numpy as np
 import pandas as pd
-from omegaconf import DictConfig
 
+from qpym2.cfg.load import Config
+from qpym2.cfg.run import Run
 from qpym2.storage.backend import read_fit
 from qpym2.storage.study import init_study_db, record_study_point, write_study_manifest
 from qpym2.studies.point import StudyPoint
@@ -22,25 +23,28 @@ class Study:
 
     Attributes:
         name: Name of the study.
-        cfg: Merged Hydra configuration.
+        cfg: Resolved typed ``Config`` bundle.
         points: List of StudyPoint instances composing the study.
         study_dir: Path to study directory.
         description: Human-readable description of study purpose.
+        spec: Resolved study-level YAML sections (study, sweep, bias, sens, syst, etc.).
     """
 
     def __init__(
         self,
         name: str,
-        cfg: DictConfig,
+        cfg: Config,
         points: List[StudyPoint],
         study_dir: Path,
         description: str = "",
+        spec: Optional[Dict[str, Any]] = None,
     ):
         self.name = name
         self.cfg = cfg
         self.points = points
         self.study_dir = Path(study_dir)
         self.description = description
+        self.spec: Dict[str, Any] = dict(spec) if spec is not None else {}
 
     def __repr__(self) -> str:
         return f"<Study '{self.name}': {len(self.points)} points at '{self.study_dir}'>"
@@ -48,16 +52,97 @@ class Study:
     def __len__(self) -> int:
         return len(self.points)
 
+    def section(self, name: str) -> Dict[str, Any]:
+        """Return a shallow dict for a study-specific YAML section (e.g. 'bias', 'syst')."""
+        sec = self.spec.get(name)
+        return dict(sec) if isinstance(sec, dict) else {}
+
+    def section_run(
+        self,
+        name: Optional[str] = None,
+        *,
+        default_chains: Optional[int] = None,
+        default_draws: Optional[int] = None,
+        default_tune: Optional[int] = None,
+        default_target_accept: Optional[float] = None,
+        default_single_core: Optional[bool] = None,
+        chains: Optional[int] = None,
+        draws: Optional[int] = None,
+        tune: Optional[int] = None,
+        target_accept: Optional[float] = None,
+        single_core: Optional[bool] = None,
+        save_trace: Optional[bool] = None,
+    ) -> Run:
+        """Resolve effective ``Run`` settings from base config, study section, and overrides."""
+        base = self.cfg.run
+        if any(
+            v is not None
+            for v in (
+                default_chains,
+                default_draws,
+                default_tune,
+                default_target_accept,
+                default_single_core,
+            )
+        ):
+            base = base.with_overrides(
+                chains=default_chains,
+                draws=default_draws,
+                tune=default_tune,
+                target_accept=default_target_accept,
+                single_core=default_single_core,
+            )
+
+        if name:
+            sec = self.section(name)
+            if sec:
+                base = base.with_overrides(
+                    chains=int(sec["chains"]) if "chains" in sec and sec["chains"] is not None else None,
+                    draws=int(sec["draws"]) if "draws" in sec and sec["draws"] is not None else None,
+                    tune=int(sec["tune"]) if "tune" in sec and sec["tune"] is not None else None,
+                    target_accept=(
+                        float(sec["target_accept"])
+                        if "target_accept" in sec and sec["target_accept"] is not None
+                        else None
+                    ),
+                    single_core=(
+                        bool(sec["single_core"])
+                        if "single_core" in sec and sec["single_core"] is not None
+                        else None
+                    ),
+                    save_trace=(
+                        bool(sec["save_trace"])
+                        if "save_trace" in sec and sec["save_trace"] is not None
+                        else (
+                            bool(sec["save_traces"])
+                            if "save_traces" in sec and sec["save_traces"] is not None
+                            else None
+                        )
+                    ),
+                )
+
+        return base.with_overrides(
+            chains=chains,
+            draws=draws,
+            tune=tune,
+            target_accept=target_accept,
+            single_core=single_core,
+            save_trace=save_trace,
+        )
+
     def check_inputs(self) -> pd.DataFrame:
         """Check existence of all required inputs on disk across all study points."""
-        records = [p.check_inputs(self.cfg) for p in self.points]
+        records = [
+            p.check_inputs(self.cfg.paths, self.cfg.stage, self.cfg.get_model(p.model_key))
+            for p in self.points
+        ]
         return pd.DataFrame(records)
 
     def get_missing_inputs(self) -> Dict[str, List[str]]:
         """Return a mapping from point_id to list of missing input file paths."""
         missing_by_point = {}
         for p in self.points:
-            report = p.check_inputs(self.cfg)
+            report = p.check_inputs(self.cfg.paths, self.cfg.stage, self.cfg.get_model(p.model_key))
             missing = list(report.get("missing_template_paths", []))
             if not report.get("data_cached", False):
                 missing.append(report.get("data_path", ""))
@@ -117,7 +202,8 @@ class Study:
         results: Dict[str, Any] = {}
 
         for p in self.points:
-            report = p.check_inputs(self.cfg)
+            model = self.cfg.get_model(p.model_key)
+            report = p.check_inputs(self.cfg.paths, self.cfg.stage, model)
             if not overwrite and report.get("is_ready", False):
                 if verbose:
                     print(f"[{p.point_id}] Inputs already exist. Skipping.")
@@ -126,7 +212,13 @@ class Study:
 
             if verbose:
                 print(f"[{p.point_id}] Generating missing inputs...")
-            res = p.generate_inputs(self.cfg, overwrite=overwrite, hist_cache=hist_cache)
+            res = p.generate_inputs(
+                self.cfg.paths,
+                self.cfg.stage,
+                model,
+                overwrite=overwrite,
+                hist_cache=hist_cache,
+            )
             results[p.point_id] = {"status": "GENERATED", "manifest": res}
 
         return results
@@ -135,7 +227,9 @@ class Study:
         """Serialize study specification, parameters, and expected artifacts to a dict."""
         points_info = []
         for p in self.points:
-            req = p.get_required_inputs(self.cfg)
+            req = p.get_required_inputs(
+                self.cfg.paths, self.cfg.stage, self.cfg.get_model(p.model_key)
+            )
             points_info.append(
                 {
                     "point_id": p.point_id,
@@ -170,21 +264,22 @@ class Study:
 
     def check_fits(
         self,
-        prior_width: str = "5sig",
-        mkchain_samples: int = 100,
-        chains: int = 8,
-        draws: int = 20000,
-        tune: int = 1000,
+        prior_width: Optional[str] = None,
+        mkchain_samples: Optional[int] = None,
+        chains: Optional[int] = None,
+        draws: Optional[int] = None,
+        tune: Optional[int] = None,
     ) -> pd.DataFrame:
         """Check fit status across all points in the study."""
+        eff_run = self.section_run(chains=chains, draws=draws, tune=tune)
         records = [
             p.check_fit(
-                self.cfg,
+                self.cfg.paths,
+                self.cfg.stage,
+                self.cfg.get_model(p.model_key),
+                run=eff_run,
                 prior_width=prior_width,
                 mkchain_samples=mkchain_samples,
-                chains=chains,
-                draws=draws,
-                tune=tune,
             )
             for p in self.points
         ]
@@ -224,29 +319,38 @@ class Study:
 
     def run_fits(
         self,
-        save_trace: bool = False,
+        save_trace: Optional[bool] = None,
         force: bool = False,
-        chains: int = 8,
-        draws: int = 20000,
-        tune: int = 1000,
-        prior_width: str = "5sig",
-        mkchain_samples: int = 100,
-        single_core: bool = False,
+        chains: Optional[int] = None,
+        draws: Optional[int] = None,
+        tune: Optional[int] = None,
+        prior_width: Optional[str] = None,
+        mkchain_samples: Optional[int] = None,
+        single_core: Optional[bool] = None,
         verbose: bool = True,
     ) -> Dict[str, Any]:
         """Execute Bayesian fits across all points in the study."""
         sqlite_path = self.study_dir / f"{self.name}.sqlite"
         init_study_db(sqlite_path)
 
+        eff_run = self.section_run(
+            chains=chains,
+            draws=draws,
+            tune=tune,
+            single_core=single_core,
+            save_trace=save_trace,
+        )
+
         results: Dict[str, Any] = {}
         for p in self.points:
+            model = self.cfg.get_model(p.model_key)
             fit_status = p.check_fit(
-                self.cfg,
+                self.cfg.paths,
+                self.cfg.stage,
+                model,
+                run=eff_run,
                 prior_width=prior_width,
                 mkchain_samples=mkchain_samples,
-                chains=chains,
-                draws=draws,
-                tune=tune,
             )
             if not force and fit_status.get("is_fitted", False):
                 if verbose:
@@ -278,15 +382,13 @@ class Study:
                 )
 
             fit_res = p.run_fit(
-                cfg=self.cfg,
-                save_trace=save_trace,
-                force=force,
-                chains=chains,
-                draws=draws,
-                tune=tune,
+                paths=self.cfg.paths,
+                stage=self.cfg.stage,
+                model=model,
+                run=eff_run,
                 prior_width=prior_width,
                 mkchain_samples=mkchain_samples,
-                single_core=single_core,
+                force=force,
                 study_dir=self.study_dir,
                 verbose=verbose,
             )
@@ -297,23 +399,27 @@ class Study:
     def collect_results(
         self,
         output_csv: Optional[Union[str, Path]] = None,
-        prior_width: str = "5sig",
-        chains: int = 8,
-        draws: int = 20000,
-        tune: int = 1000,
+        prior_width: Optional[str] = None,
+        mkchain_samples: Optional[int] = None,
+        chains: Optional[int] = None,
+        draws: Optional[int] = None,
+        tune: Optional[int] = None,
     ) -> pd.DataFrame:
         """Aggregate completed fit metrics across all study points into results.csv."""
         sqlite_path = self.study_dir / f"{self.name}.sqlite"
         init_study_db(sqlite_path)
 
+        eff_run = self.section_run(chains=chains, draws=draws, tune=tune)
+
         records = []
         for p in self.points:
             fit_status = p.check_fit(
-                self.cfg,
+                self.cfg.paths,
+                self.cfg.stage,
+                self.cfg.get_model(p.model_key),
+                run=eff_run,
                 prior_width=prior_width,
-                chains=chains,
-                draws=draws,
-                tune=tune,
+                mkchain_samples=mkchain_samples,
             )
             if not fit_status.get("is_fitted", False):
                 continue
@@ -363,11 +469,8 @@ class Study:
 
     def check_bias_toys(self, n_toys: Optional[int] = None) -> pd.DataFrame:
         """Check bias toy completion status across all study points."""
-        target_n = n_toys
-        if target_n is None and hasattr(self.cfg, "bias") and hasattr(self.cfg.bias, "n_toys"):
-            target_n = int(self.cfg.bias.n_toys)
-        if target_n is None:
-            target_n = 200
+        bsec = self.section("bias")
+        target_n = n_toys if n_toys is not None else int(bsec.get("n_toys", 200))
 
         records = [p.check_bias_toys(self.study_dir, n_toys=target_n) for p in self.points]
         return pd.DataFrame(records)
@@ -419,23 +522,23 @@ class Study:
         verbose: bool = True,
     ) -> Dict[str, Any]:
         """Execute bias toy fits across all points in the study."""
-        bcfg = getattr(self.cfg, "bias", None)
+        bsec = self.section("bias")
 
-        def _resolve(val, key, default):
-            if val is not None:
-                return val
-            if bcfg and hasattr(bcfg, key):
-                return getattr(bcfg, key)
-            return default
-
-        _n_toys = int(_resolve(n_toys, "n_toys", 200))
-        _bias_min = float(_resolve(bias_min, "bias_min", 5.0))
-        _bias_max = float(_resolve(bias_max, "bias_max", 200.0))
-        _seed = int(_resolve(seed, "seed", 42))
-        _chains = int(_resolve(chains, "chains", 4))
-        _draws = int(_resolve(draws, "draws", 2000))
-        _tune = int(_resolve(tune, "tune", 500))
-        _target_accept = float(_resolve(target_accept, "target_accept", 0.9))
+        _n_toys = int(n_toys if n_toys is not None else bsec.get("n_toys", 200))
+        _bias_min = float(bias_min if bias_min is not None else bsec.get("bias_min", 5.0))
+        _bias_max = float(bias_max if bias_max is not None else bsec.get("bias_max", 200.0))
+        _seed = int(seed if seed is not None else bsec.get("seed", 42))
+        eff_run = self.section_run(
+            "bias",
+            default_chains=4,
+            default_draws=2000,
+            default_tune=500,
+            default_single_core=True,
+            chains=chains,
+            draws=draws,
+            tune=tune,
+            target_accept=target_accept,
+        )
 
         results = {}
         for p in self.points:
@@ -455,16 +558,21 @@ class Study:
                 )
 
             csv_path = p.run_bias_toys(
-                cfg=self.cfg,
+                paths=self.cfg.paths,
+                stage=self.cfg.stage,
+                model=self.cfg.get_model(p.model_key),
                 study_dir=self.study_dir,
+                run=eff_run,
                 n_toys=_n_toys,
                 bias_min=_bias_min,
                 bias_max=_bias_max,
                 seed=_seed,
-                chains=_chains,
-                draws=_draws,
-                tune=_tune,
-                target_accept=_target_accept,
+                prior_width=bsec.get("prior_width"),
+                mkchain_samples=(
+                    int(bsec["mkchain_samples"])
+                    if "mkchain_samples" in bsec and bsec["mkchain_samples"] is not None
+                    else None
+                ),
                 fit_fn=fit_fn,
                 force=force,
                 verbose=verbose,
@@ -493,11 +601,8 @@ class Study:
 
     def check_sens_toys(self, n_toys: Optional[int] = None) -> pd.DataFrame:
         """Check sensitivity toy completion status across all study points."""
-        target_n = n_toys
-        if target_n is None and hasattr(self.cfg, "sens") and hasattr(self.cfg.sens, "n_toys"):
-            target_n = int(self.cfg.sens.n_toys)
-        if target_n is None:
-            target_n = 200
+        ssec = self.section("sens")
+        target_n = n_toys if n_toys is not None else int(ssec.get("n_toys", 200))
 
         records = [p.check_sens_toys(self.study_dir, n_toys=target_n) for p in self.points]
         return pd.DataFrame(records)
@@ -547,21 +652,21 @@ class Study:
         verbose: bool = True,
     ) -> Dict[str, Any]:
         """Execute sensitivity toy fits across all points in the study."""
-        scfg = getattr(self.cfg, "sens", None)
+        ssec = self.section("sens")
 
-        def _resolve(val, key, default):
-            if val is not None:
-                return val
-            if scfg and hasattr(scfg, key):
-                return getattr(scfg, key)
-            return default
-
-        _n_toys = int(_resolve(n_toys, "n_toys", 200))
-        _seed = int(_resolve(seed, "seed", 42))
-        _chains = int(_resolve(chains, "chains", 4))
-        _draws = int(_resolve(draws, "draws", 2000))
-        _tune = int(_resolve(tune, "tune", 500))
-        _target_accept = float(_resolve(target_accept, "target_accept", 0.9))
+        _n_toys = int(n_toys if n_toys is not None else ssec.get("n_toys", 200))
+        _seed = int(seed if seed is not None else ssec.get("seed", 42))
+        eff_run = self.section_run(
+            "sens",
+            default_chains=4,
+            default_draws=2000,
+            default_tune=500,
+            default_single_core=True,
+            chains=chains,
+            draws=draws,
+            tune=tune,
+            target_accept=target_accept,
+        )
 
         results = {}
         for p in self.points:
@@ -579,14 +684,19 @@ class Study:
                 print(f"[{p.point_id}] Running {_n_toys} sensitivity toys (H0: ndbd=0)...")
 
             csv_path = p.run_sens_toys(
-                cfg=self.cfg,
+                paths=self.cfg.paths,
+                stage=self.cfg.stage,
+                model=self.cfg.get_model(p.model_key),
                 study_dir=self.study_dir,
+                run=eff_run,
                 n_toys=_n_toys,
                 seed=_seed,
-                chains=_chains,
-                draws=_draws,
-                tune=_tune,
-                target_accept=_target_accept,
+                prior_width=ssec.get("prior_width"),
+                mkchain_samples=(
+                    int(ssec["mkchain_samples"])
+                    if "mkchain_samples" in ssec and ssec["mkchain_samples"] is not None
+                    else None
+                ),
                 fit_fn=fit_fn,
                 force=force,
                 verbose=verbose,
@@ -638,7 +748,7 @@ class Study:
         stat_only: Optional[bool] = None,
         bias_calibration: Optional[Union[str, Path, Dict[str, Any]]] = None,
         fit_fn: Optional[Any] = None,
-        save_traces: bool = False,
+        save_traces: Optional[bool] = None,
         force: bool = False,
         verbose: bool = True,
     ) -> Dict[str, Any]:

@@ -7,7 +7,6 @@ from typing import Any, Dict, Optional, Union
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
-from omegaconf import OmegaConf
 
 from qpym2.fit.bias import apply_bias_correction
 from qpym2.storage.study import record_study_point
@@ -34,31 +33,32 @@ def run_marginalization(
     verbose: bool = True,
 ) -> Dict[str, Any]:
     """Execute full rate marginalisation, split-Gaussian smearing, and limit extraction."""
-    m_cfg = getattr(study.cfg, "marginalisation", None)
-    _exposure = float(
-        exposure
-        if exposure is not None
-        else (getattr(m_cfg, "exposure", 1038.4) if m_cfg else 1038.4)
-    )
-    _eff_mc = float(
-        eff_mc if eff_mc is not None else (getattr(m_cfg, "eff_mc", 0.04) if m_cfg else 0.04)
-    )
-    _psa_mean = float(
-        psa_mean if psa_mean is not None else (getattr(m_cfg, "psa_mean", 0.99) if m_cfg else 0.99)
-    )
-    _psa_sig = float(
-        psa_sig if psa_sig is not None else (getattr(m_cfg, "psa_sig", 0.01) if m_cfg else 0.01)
-    )
-    _n_smear = int(getattr(m_cfg, "n_smear", n_smear) if m_cfg else n_smear)
-    _rng_seed = int(getattr(m_cfg, "rng_seed", rng_seed) if m_cfg else rng_seed)
-    _extend_method = str(getattr(m_cfg, "extend_method", extend_method) if m_cfg else extend_method)
+    m_sec = study.section("marginalisation")
+    _exposure = float(exposure if exposure is not None else m_sec.get("exposure", 1038.4))
+    _eff_mc = float(eff_mc if eff_mc is not None else m_sec.get("eff_mc", 0.04))
+    _psa_mean = float(psa_mean if psa_mean is not None else m_sec.get("psa_mean", 0.99))
+    _psa_sig = float(psa_sig if psa_sig is not None else m_sec.get("psa_sig", 0.01))
+    _n_smear = int(m_sec.get("n_smear", n_smear))
+    _rng_seed = int(m_sec.get("rng_seed", rng_seed))
+    _extend_method = str(m_sec.get("extend_method", extend_method))
 
     plots_dir = study.study_dir / "plots"
     plots_dir.mkdir(parents=True, exist_ok=True)
     sqlite_path = study.study_dir / f"{study.name}.sqlite"
 
     p0 = study.points[0] if study.points else None
-    nom_raw = resolve_nominal_posterior(p0, study.cfg, nominal_post) if p0 else None
+    nom_raw = (
+        resolve_nominal_posterior(
+            p0,
+            study.cfg.paths,
+            study.cfg.stage,
+            study.cfg.get_model(p0.model_key),
+            run=study.cfg.run,
+            nominal_post=nominal_post,
+        )
+        if p0
+        else None
+    )
 
     if nom_raw is None:
         rng_nom = np.random.default_rng(_rng_seed)
@@ -69,13 +69,12 @@ def run_marginalization(
         study_dir=study.study_dir,
         point_id=p0.point_id if p0 else None,
         co_shift=p0.co_shift if p0 else None,
-        cfg=study.cfg,
+        spec=study.spec,
     )
 
     nom_bc = apply_bias_correction(nom_raw, popt) if popt is not None else nom_raw
 
-    systs_cfg = getattr(study.cfg, "systematics", None)
-    systs_dict = OmegaConf.to_container(systs_cfg, resolve=True) if systs_cfg else {}
+    systs_dict = study.section("systematics")
 
     delta_records = []
     syst_deltas = []

@@ -25,27 +25,33 @@ CLIs: stdlib `argparse`. HPC: NERSC Perlmutter via SLURM.
 
 ## Pipeline
 
-The pipeline is **TSV-parameter-grid driven**: a generator writes a TSV of
-per-task commands; each row is run by a SLURM array task or a local pool.
+The canonical v0.6 workflow initializes a data directory, builds staged ROOT
+files, materializes identity-addressed HDF5 templates and fit outputs under
+`fit_data/`, and coordinates sweeps/toys/systematics via declarative `study.yaml`
+directories:
 
 ```
-scripts/gen_params.py ─► scripts/params/<type>_params.tsv ─► SLURM array (run_job.sh)
-                                                          └► python -m qpym2.run.<stage>
+raw ROOT ─► qpym2.run.run_create_staging (staging/*.root)
+         ─► qpym2.run.run_create_storage_inputs (fit_data/.../input/*.h5)
+         ─► qpym2.run.run_single_storage_fit (fit_data/.../output/fit_<UUID>.h5/.nc)
+         ─► qpym2.run.run_study (studies/<name>/{manifest,.sqlite,results.csv,...})
 ```
+
+### Canonical v0.6 entry points
 
 | Stage | Entry point | Output |
 |---|---|---|
-| Params grid | `scripts/gen_params.py <staging\|input\|fit\|toys\|sens\|bias\|syst_lss\|syst_mc>` | `scripts/params/*.tsv` |
-| Staging | `qpym2/run/run_create_staging.py` | staged `uvtree` ROOT |
-| Fit input | `qpym2/run/run_create_input.py` | `input.h5` |
+| Data-dir setup | `scripts/setup_data_dir.sh` | initialized data root + configs |
+| Staging | `qpym2/run/run_create_staging.py` | staged `uvtree` ROOT + `.staging.json` |
+| Staging (SLURM) | `scripts/submit_staging.sh` (`scripts/staging.slurm`) | Perlmutter staging batch job |
 | Fit input (storage) | `qpym2/run/run_create_storage_inputs.py` | `fit_data/.../input/*.h5` |
-| Fits | `qpym2/run/run_single_fit.py` (atomic), `qpym2/run/run_fits.py` (local pool) | `fit.nc`, `fit.h5` |
 | Fits (storage) | `qpym2/run/run_single_storage_fit.py` | `fit_data/.../output/fit_<UUID>.h5` |
-| Studies | `qpym2/run/run_study.py` | `studies/<name>/{results.csv, .sqlite, bias_calibration.json}` |
-| Systematics | `qpym2/run/run_syst_lss.py`, `run_syst_mc.py`, `run_ndbd_shift_syst.py` | `.nc` / CSV |
-| Toys/sens/bias | `qpym2/run/run_toy_batch.py` (SLURM task), `run_toy_fits.py` (library) | per-task CSV |
-| Aggregate | `scripts/collect_results.py` | merged CSV |
-| Plots | `qpym2/plotting/*.py` (library only, called from notebooks) | figures |
+| Studies | `qpym2/run/run_study.py` | `studies/<name>/{results.csv, .sqlite, bias_calibration.json, syst_summary.json}` |
+| Plots | `qpym2/plotting/*.py` (library only, called from notebooks/studies) | figures |
+
+Untouched legacy runners (pre-storage / TSV-driven workflow): `qpym2/run/run_create_input.py`,
+`run_single_fit.py`, `run_fits.py`, `run_toy_batch.py`, `run_toy_fits.py`,
+`run_syst_lss.py`, `run_syst_mc.py`, `run_ndbd_shift_syst.py`.
 
 ### Canonical commands
 
@@ -53,54 +59,54 @@ scripts/gen_params.py ─► scripts/params/<type>_params.tsv ─► SLURM array
 # Activate env first
 source activate.sh
 
-# 1. Generate a parameter grid (writes scripts/params/<type>_params.tsv)
-python scripts/gen_params.py fit --environment m2v5-1 --analysis tech_note \
-    --chains 8 --draws 20000 --prior-width 2syst
-python scripts/gen_params.py toys --n-fits 200
+# 0. Initialize a data directory with config tiers
+bash scripts/setup_data_dir.sh -e nersc -a base /path/to/m2-data
 
-# 2. Run one stage locally
-python -m qpym2.run.run_create_staging -e m2v5-1 -a tech_note
-python -m qpym2.run.run_create_input   -e m2v5-1 -a tech_note
-python -m qpym2.run.run_create_storage_inputs -e local -a base -m tech_note_200 --co-shifts 0.0 0.8 1.0 1.2
-python -m qpym2.run.run_single_storage_fit -e local -a base -m tech_note_200 --co-shift 0.8 --save-trace
+# 1. Preview or build staging ROOT files (locally or via SLURM)
+python -m qpym2.run.run_create_staging -e local
+python -m qpym2.run.run_create_staging -e local --execute
+bash scripts/submit_staging.sh
+
+# 2. Generate storage inputs and run a single storage fit
+python -m qpym2.run.run_create_storage_inputs -e local -a base -m tech_note_200 \
+    --co-cut gamma10_v150 --ndbd-cutoff u1740 --co-shifts 0.0 0.8 1.0 1.2 --dry-run
+python -m qpym2.run.run_single_storage_fit -e local -a base -m tech_note_200 \
+    --co-shift 0.8 --save-trace
+
+# 3. Inspect or execute declarative studies
 python -m qpym2.run.run_study --study-dir studies/example_co_shift --check-inputs
 python -m qpym2.run.run_study --study-dir studies/example_bias_study --check-bias
 python -m qpym2.run.run_study --study-dir studies/example_sens_study --check-sens
 python -m qpym2.run.run_study --study-dir studies/example_lss_sscl_study --check-syst
 python -m qpym2.run.run_study --study-dir studies/example_lss_dq_study --check-syst
-python -m qpym2.run.run_single_fit -e m2v5-1 -a tech_note \
-    --co-cut None --ndbd-cutoff None --co-shift 0.0 --chains 8 --draws 20000
-python -m qpym2.run.run_fits -p scripts/params/fit_params.tsv --dry-run
-
-# 3. Submit to SLURM (array) / packed
-bash scripts/submit.sh fit --chains 8 --draws 20000
-bash scripts/submit_packed.sh staging
-bash scripts/submit_syst.sh lss
 ```
 
-CLI conventions: every runner is `parse_args() -> main()` with
-`-e/--environment` and (usually) `-a/--analysis`. `run_syst_lss.py` uses
-argparse subparsers (`sscl` / `dq`).
+CLI conventions: every runner uses `parse_args() -> main()`. Shared CLI option
+builders and config resolvers (`add_config_args`, `add_fit_args`,
+`add_model_point_args`, `add_sampler_args`, `load_from_args`,
+`resolve_run_args`, `point_from_args`) live in `qpym2/run/_cli.py`.
 
 ## Configuration
 
-Hydra + OmegaConf loaded **programmatically**, not via `@hydra.main` and not
-exposed as CLI flags. `qpym2.cfg.hydra_adapter.get_config(environment=, analysis=, model=, ...)`
-calls `compose()` over `config/config.yaml`.
+Hydra + OmegaConf loaded **programmatically** (not via `@hydra.main` and not
+exposed as Hydra CLI flags). `qpym2.cfg.load()` (`from_cfg()` for already-composed
+`DictConfig`) composes `config/config.yaml` and returns a typed `Config` bundle
+holding `(paths: Layout, stage: Staging, model: Model, run: Run, models)`:
 
 - Master defaults (`config/config.yaml`): `environments: local`,
-  `staging: default`, `analysis: base`, `models: tech_note`.
-- Tiers: `config/environments/*.yaml` (infrastructure, paths, data_root),
-  `config/staging/*.yaml` (raw-to-staged transform contract; default `broad_preselection: "TotalEnergy >= 2390 && TotalEnergy <= 2570"`),
-  `config/analysis/*.yaml` (baseline physics cuts dictionary & component groupings),
-  `config/models/*.yaml` (named statistical fit models, ROI & binning).
+  `staging: default`, `analysis: base`, `execution_profiles: nominal`.
+- Four live YAML tiers:
+  - `config/environments/*.yaml` — infrastructure, paths, `data_root`, `qroot`.
+  - `config/staging/*.yaml` — raw-to-staged transform contract (default `broad_preselection: "TotalEnergy >= 2390 && TotalEnergy <= 2570"`).
+  - `config/analysis/*.yaml` — physics baseline conventions (`components`, `cuts`, `default_model`, shared `model_defaults`, and named `models.*` overrides with ROI, threshold, binning).
+  - `config/execution_profiles/*.yaml` — `run.sampler.*`, `run.single_core`, `fit.save_trace`, and `execution.batch`.
+- Point-level cuts, energy shifts, blinding, and ROI exclusions are resolved via
+  `qpym2.cfg.point.Point`.
 - Legacy pre-v0.6 configs are backed up in `config_old/`.
-- Actual layout uses Hydra `defaults:` composition and `.yaml` extensions. See
-  `config/README.md` and `config/config_guide.md`; the live YAML is the source of truth.
-- `qpym2/cfg/config_builders.py` adapts `DictConfig` into the plain dicts the
-  runners expect (`build_staging_config`, `build_input_config`, `get_h2uv_model`,
-  `get_comp_cfg`, `get_artifact_store_dir`, ...). Path resolution is rooted at
-  `infrastructure.data_root` (or `QPYM2_DATA_DIR`).
+- See `config/README.md` and `config/config_guide.md`; live YAML is the source of truth.
+- `qpym2/cfg/hydra_adapter.py` and `qpym2/cfg/config_builders.py` remain as thin
+  compatibility shims over `qpym2.cfg.load` / typed objects for untouched legacy
+  runners. Path resolution is rooted at `infrastructure.data_root` (or `QPYM2_DATA_DIR`).
 
 ## Testing
 
@@ -108,11 +114,14 @@ calls `compose()` over `config/config.yaml`.
 marker is registered, and the default `addopts` is `-m 'not integration'`. Tests
 split into:
 
-- Pure (no data/ROOT): `qpym2/tests/test_staging_transforms.py`,
-  `test_make_fik_digitize.py`, `test_fit_syst.py`, `test_hydra_adapter.py`,
-  `test_config_composition.py`, `test_storage.py`, `test_storage_fit.py`,
-  `test_storage_inputs.py`, `test_studies.py`, `test_study_bias.py`,
-  `test_study_sens.py`, `test_study_mc_syst.py`, `test_study_lss_syst.py`.
+- Pure (no external NERSC data): `qpym2/tests/test_cfg_objects.py`,
+  `test_config_composition.py`, `test_hydra_adapter.py`, `test_run_cli.py`,
+  `test_staging_plan.py`, `test_staging_transforms.py`, `test_staging_writer.py`,
+  `test_storage.py`, `test_storage_inputs.py`, `test_storage_fit.py`,
+  `test_studies.py`, `test_study_bias.py`, `test_study_sens.py`,
+  `test_study_co_shift.py`, `test_study_mc_syst.py`, `test_study_lss_syst.py`,
+  `test_study_bm_syst.py`, `test_make_fik_digitize.py`, `test_fit_syst.py`,
+  `test_model_grid.py`, `test_run_create_input.py`.
 - Integration (`@pytest.mark.integration`): need real config + `/global/...`
   data — `qpym2/tests/test_run_fits.py`.
 
@@ -159,20 +168,25 @@ Stale/broken code was removed from this repository. Do not re-introduce backup
 or duplicate variants (`foo copy.py`, `foo.py.old`, `foo.bak`, `*DO_NOT_USE*`);
 use git branches or a scratch directory instead.
 
-Canonical modules to prefer: `run_create_staging.py`, `run_create_input.py`,
-`run_single_fit.py`, `run_fits.py`, `io/hdf.py`, `io/rdf.py`,
-`io/staging.py`, `fit/create_m2uv.py`, `fit/params.py`, `fit/fit.py`,
-`models/m2.py`, `cfg/hydra_adapter.py`, `cfg/config_builders.py`,
-`storage/paths.py`, `storage/backend.py`, `storage/hasher.py`, `storage/inputs.py`, `storage/study.py`,
-`studies/point.py`, `studies/study.py`, `studies/assembly.py`, `studies/toys.py`, `studies/syst_runner.py`, `studies/marginalize.py`.
+Canonical modules to prefer: `run/_cli.py`, `run_create_staging.py`,
+`run_create_storage_inputs.py`, `run_single_storage_fit.py`, `run_study.py`,
+`cfg/load.py`, `cfg/layout.py`, `cfg/staging.py`, `cfg/model.py`, `cfg/point.py`,
+`cfg/run.py`, `io/hdf.py`, `io/rdf.py`, `io/staging.py`, `fit/create_m2uv.py`,
+`fit/params.py`, `fit/fit.py`, `models/m2.py`, `storage/paths.py`,
+`storage/backend.py`, `storage/hasher.py`, `storage/inputs.py`,
+`storage/points.py`, `storage/fits.py`, `storage/study.py`,
+`studies/point.py`, `studies/study.py`, `studies/assembly.py`,
+`studies/toys.py`, `studies/syst_runner.py`, `studies/marginalize.py`.
+Compatibility shims for legacy callers: `cfg/hydra_adapter.py`,
+`cfg/config_builders.py`; legacy runners: `run_create_input.py`,
+`run_single_fit.py`, `run_fits.py`.
 
 ## Repository state
 
-`main` has many uncommitted working-tree changes (including deletions under
-`tech_note/`). Check `git status` / `git diff` before assuming HEAD reflects the
-working tree. Never commit unless explicitly asked.
+Check `git status` / `git diff` before assuming HEAD reflects the working tree.
+Never commit unless explicitly asked.
 
 ## Nested guidance
 
-See `qpym2/AGENTS.md`, `config/AGENTS.md`, `scripts/AGENTS.md`, and
+See `qpym2/AGENTS.md`, `config/AGENTS.md`, `scripts/README.md`, and
 `notebooks/AGENTS.md` for area-specific details.

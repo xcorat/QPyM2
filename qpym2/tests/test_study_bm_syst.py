@@ -9,12 +9,56 @@ from pathlib import Path
 import h5py
 import numpy as np
 import pandas as pd
-from omegaconf import OmegaConf
 
+from qpym2.cfg.layout import Layout
+from qpym2.cfg.load import Config
+from qpym2.cfg.model import Model
+from qpym2.cfg.run import Run
+from qpym2.cfg.staging import Staging
 from qpym2.io.bkg_model import read_bm_variant_modes, list_bm_variants
 from qpym2.studies.point import StudyPoint
 from qpym2.studies.study import Study
 from qpym2.syst.io import load_syst_result
+
+
+def _make_cfg(tmp_path: Path) -> Config:
+    paths = Layout(
+        data_root=tmp_path,
+        cuore_data_root=tmp_path / "cuore",
+        staging=tmp_path / "staging",
+        fit=tmp_path / "fit",
+        fit_data=tmp_path / "fit_data",
+        plots=tmp_path / "plots",
+        bm_dir=tmp_path / "bm",
+        bkg_mc=tmp_path / "bkg",
+        ndbd_mc=tmp_path / "ndbd",
+        jags=tmp_path / "dummy_jags.h5",
+    )
+    model_200 = Model(
+        key="tech_note_200",
+        name="hmu_tech_note",
+        roi=(2400.0, 2570.0),
+        threshold=200.0,
+        bin_size=2.5,
+        smooth=None,
+        components=({"name": "co60", "filter_regex": "co60"},),
+    )
+    model_250 = Model(
+        key="tech_note_250",
+        name="hmu_tech_note_250",
+        roi=(2400.0, 2570.0),
+        threshold=250.0,
+        bin_size=1.0,
+        smooth=None,
+        components=({"name": "co60", "filter_regex": "co60"},),
+    )
+    return Config(
+        paths=paths,
+        stage=Staging(),
+        model=model_200,
+        run=Run(),
+        models={"tech_note_200": model_200, "tech_note_250": model_250},
+    )
 
 
 class MockPosteriorVar:
@@ -175,14 +219,6 @@ def test_study_point_run_syst_bm_threshold_mock(tmp_path, monkeypatch):
     }
 
     monkeypatch.setattr("qpym2.storage.fits.setup_storage_fit", lambda **kwargs: mock_setup)
-
-    class MockHM:
-        smooth = None
-
-    monkeypatch.setattr(
-        "qpym2.storage.fits.resolve_storage_coords",
-        lambda *args, **kwargs: (None, MockHM(), None, None),
-    )
     monkeypatch.setattr(
         "qpym2.storage.fits.resolve_fit_template_uuids",
         lambda *args, **kwargs: ({}, "base_uuid", "co_uuid", "ndbd_uuid"),
@@ -210,14 +246,6 @@ def test_study_point_run_syst_bm_threshold_mock(tmp_path, monkeypatch):
         "qpym2.storage.fits.assemble_fit_components",
         lambda **kwargs: (mock_mctable, mock_signal, None, None),
     )
-    monkeypatch.setattr(
-        "qpym2.cfg.config_builders.get_comp_cfg",
-        lambda *args, **kwargs: [{"name": "co60", "filter_regex": "co60"}],
-    )
-    monkeypatch.setattr(
-        "qpym2.cfg.config_builders.get_jags_path",
-        lambda *args, **kwargs: "dummy_jags.h5",
-    )
 
     # Mock read_bm_variant_modes
     monkeypatch.setattr(
@@ -230,12 +258,14 @@ def test_study_point_run_syst_bm_threshold_mock(tmp_path, monkeypatch):
         samples = np.abs(np.random.normal(loc=8.5, scale=1.5, size=200))
         return MockTrace(samples, logp_samples=np.random.normal(loc=-42.0, scale=0.5, size=50))
 
-    dummy_cfg = OmegaConf.create({})
+    cfg = _make_cfg(tmp_path)
     csv_path, h5_path = point.run_syst_bm_threshold(
-        cfg=dummy_cfg,
+        paths=cfg.paths,
+        stage=cfg.stage,
+        model=cfg.model,
+        model_syst=cfg.get_model("tech_note_250"),
         study_dir=study_dir,
         variant="Threshold250",
-        model_key_syst="tech_note_250",
         results_raw_path=tmp_path / "ResultsRaw.h5",
         fit_fn=mock_fit,
         verbose=False,
@@ -279,14 +309,6 @@ def test_study_point_run_syst_bm_binning_mock(tmp_path, monkeypatch):
     }
 
     monkeypatch.setattr("qpym2.storage.fits.setup_storage_fit", lambda **kwargs: mock_setup)
-
-    class MockHM:
-        smooth = None
-
-    monkeypatch.setattr(
-        "qpym2.storage.fits.resolve_storage_coords",
-        lambda *args, **kwargs: (None, MockHM(), None, None),
-    )
     monkeypatch.setattr(
         "qpym2.storage.fits.resolve_fit_template_uuids",
         lambda *args, **kwargs: ({}, "base_uuid", "co_uuid", "ndbd_uuid"),
@@ -314,14 +336,6 @@ def test_study_point_run_syst_bm_binning_mock(tmp_path, monkeypatch):
         "qpym2.storage.fits.assemble_fit_components",
         lambda **kwargs: (mock_mctable, mock_signal, None, None),
     )
-    monkeypatch.setattr(
-        "qpym2.cfg.config_builders.get_comp_cfg",
-        lambda *args, **kwargs: [{"name": "co60", "filter_regex": "co60"}],
-    )
-    monkeypatch.setattr(
-        "qpym2.cfg.config_builders.get_jags_path",
-        lambda *args, **kwargs: "dummy_jags.h5",
-    )
 
     def mock_read_modes(result_file, fit_name):
         shift = 5.0 if "5_20" in fit_name else -5.0
@@ -333,9 +347,11 @@ def test_study_point_run_syst_bm_binning_mock(tmp_path, monkeypatch):
         samples = np.abs(np.random.normal(loc=11.0, scale=1.8, size=150))
         return MockTrace(samples, logp_samples=np.random.normal(loc=-41.0, scale=0.5, size=50))
 
-    dummy_cfg = OmegaConf.create({})
+    cfg = _make_cfg(tmp_path)
     csv_path, h5_path = point.run_syst_bm_binning(
-        cfg=dummy_cfg,
+        paths=cfg.paths,
+        stage=cfg.stage,
+        model=cfg.model,
         study_dir=study_dir,
         variants=["MinBinSize_5_20", "MinBinSize_25_60"],
         results_raw_path=tmp_path / "ResultsRaw.h5",
@@ -396,9 +412,10 @@ def test_study_collect_syst_results_bm_threshold(tmp_path):
 
     study = Study(
         name="test_bm_threshold_study",
-        cfg=OmegaConf.create({"syst": {"category": "bm_threshold", "variant": "Threshold250"}}),
+        cfg=_make_cfg(tmp_path),
         points=[point],
         study_dir=study_dir,
+        spec={"syst": {"category": "bm_threshold", "variant": "Threshold250"}},
     )
 
     out = study.collect_syst_results(nominal_post=nom_post, verbose=False)
@@ -482,9 +499,10 @@ def test_study_collect_syst_results_bm_binning(tmp_path):
 
     study = Study(
         name="test_bm_binning_study",
-        cfg=OmegaConf.create({"syst": {"category": "bm_binning"}}),
+        cfg=_make_cfg(tmp_path),
         points=[point],
         study_dir=study_dir,
+        spec={"syst": {"category": "bm_binning"}},
     )
 
     out = study.collect_syst_results(nominal_post=nom_post, verbose=False)
@@ -508,7 +526,7 @@ def test_study_run_marginalization(tmp_path):
     study_dir = tmp_path / "rate_study"
     study_dir.mkdir()
 
-    cfg = OmegaConf.create({
+    spec = {
         "study": {"name": "test_rate_study", "type": "syst_rate"},
         "systematics": {
             "lss_dq": {"delta_right": 4.74, "delta_left": -3.59},
@@ -528,14 +546,15 @@ def test_study_run_marginalization(tmp_path):
             "rng_seed": 42,
             "extend_method": "skew_norm",
         },
-    })
+    }
 
     point = StudyPoint(point_id="p0", task_id=0, co_shift=0.0)
     study = Study(
         name="test_rate_study",
-        cfg=cfg,
+        cfg=_make_cfg(tmp_path),
         points=[point],
         study_dir=study_dir,
+        spec=spec,
     )
 
     rng = np.random.default_rng(42)

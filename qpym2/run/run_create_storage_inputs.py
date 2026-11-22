@@ -18,7 +18,12 @@ import argparse
 import time
 from typing import List
 
-from qpym2.cfg.hydra_adapter import HydraConfigManager
+from qpym2.run._cli import (
+    add_config_args,
+    add_model_point_args,
+    load_from_args,
+    point_from_args,
+)
 from qpym2.storage.inputs import create_storage_inputs_for_point
 
 
@@ -40,53 +45,35 @@ Examples:
         """,
     )
 
-    parser.add_argument(
-        '--environment', '-e',
-        default='local',
-        help='Hydra environment config name (default: local)',
+    add_config_args(parser)
+    add_model_point_args(
+        parser,
+        model_default="default",
+        co_cut_default="gamma10_v150",
+        ndbd_cutoff_default="u1740",
     )
     parser.add_argument(
-        '--analysis', '-a',
-        default='base',
-        help='Analysis profile name (default: base)',
-    )
-    parser.add_argument(
-        '--model-key', '-m',
-        default='default',
-        help='Model key in config/analysis/ (default: default)',
-    )
-    parser.add_argument(
-        '--co-cut',
-        default='gamma10_v150',
-        help='Co-60 cut name (default: gamma10_v150)',
-    )
-    parser.add_argument(
-        '--ndbd-cutoff',
-        default='u1740',
-        help='NDBD cutoff name (default: u1740)',
-    )
-    parser.add_argument(
-        '--co-shifts',
-        nargs='+',
+        "--co-shifts",
+        nargs="+",
         type=float,
         default=None,
-        help='One or more Co-60 energy shifts in keV (e.g. 0.8 1.0 1.2). '
-             'Invariant sources are cached and reused across shifts.',
+        help="One or more Co-60 energy shifts in keV (e.g. 0.8 1.0 1.2). "
+        "Invariant sources are cached and reused across shifts.",
     )
     parser.add_argument(
-        '--blinded',
-        action='store_true',
-        help='Generate blinded observed data (data_blinded.h5)',
+        "--blinded",
+        action="store_true",
+        help="Generate blinded observed data (data_blinded.h5)",
     )
     parser.add_argument(
-        '--overwrite',
-        action='store_true',
-        help='Overwrite existing templates even if cached',
+        "--overwrite",
+        action="store_true",
+        help="Overwrite existing templates even if cached",
     )
     parser.add_argument(
-        '--dry-run',
-        action='store_true',
-        help='Preview destination paths and UUIDs without reading or writing files',
+        "--dry-run",
+        action="store_true",
+        help="Preview destination paths and UUIDs without reading or writing files",
     )
 
     return parser.parse_args()
@@ -97,17 +84,14 @@ def main():
     args = parse_args()
 
     print(f"Loading configuration (environment={args.environment}, analysis={args.analysis})...")
-    cfg = HydraConfigManager.get_config(
-        environment=args.environment,
-        analysis=args.analysis,
-    )
+    cfg = load_from_args(args)
 
     co_shifts: List[float] = args.co_shifts if args.co_shifts is not None else [0.0]
 
     print("\n" + "=" * 70)
     print("QPyM2 Storage Input Generation (v0.6)")
     print("=" * 70)
-    print(f"  Model key    : {args.model_key}")
+    print(f"  Model key    : {cfg.model.key}")
     print(f"  Co-60 cut    : {args.co_cut}")
     print(f"  NDBD cutoff  : {args.ndbd_cutoff}")
     print(f"  Co shifts    : {co_shifts}")
@@ -119,49 +103,61 @@ def main():
     hist_cache = {}
     total_written = 0
     total_cached = 0
+    total_pending = 0
     t_start = time.perf_counter()
 
     for shift in co_shifts:
         print(f"--- Processing co_shift = {shift:.2f} keV ---")
         t0 = time.perf_counter()
+        point = point_from_args(args, co_shift=shift)
         manifest = create_storage_inputs_for_point(
-            cfg=cfg,
-            model_key=args.model_key,
-            co_cut=args.co_cut,
-            ndbd_cutoff=args.ndbd_cutoff,
-            co_shift=shift,
-            blinded=args.blinded,
+            paths=cfg.paths,
+            stage=cfg.stage,
+            model=cfg.model,
+            point=point,
             overwrite=args.overwrite,
             dry_run=args.dry_run,
             hist_cache=hist_cache,
         )
         elapsed = time.perf_counter() - t0
 
-        input_dir = manifest['input_dir']
-        templates = manifest['templates']
-        n_cached = sum(1 for t in templates.values() if t['cached'])
-        n_written = len(templates) - n_cached
+        input_dir = manifest["input_dir"]
+        templates = manifest["templates"]
+        n_cached = sum(1 for t in templates.values() if t["cached"])
+        n_written = sum(1 for t in templates.values() if t.get("written"))
+        n_pending = len(templates) - n_cached - n_written
 
         total_written += n_written
         total_cached += n_cached
+        total_pending += n_pending
 
         print(f"  Input directory : {input_dir}")
-        print(f"  Templates       : {len(templates)} total ({n_cached} cached, {n_written} written) in {elapsed:.2f}s")
-        data_info = manifest['data']
-        d_status = "cached" if data_info.get('cached') else ("dry-run" if args.dry_run else "written")
+        print(
+            f"  Templates       : {len(templates)} total "
+            f"({n_cached} cached, {n_written} written, {n_pending} pending) in {elapsed:.2f}s"
+        )
+        data_info = manifest["data"]
+        d_status = (
+            "cached" if data_info.get("cached") else ("dry-run" if args.dry_run else "written")
+        )
         print(f"  Observed data   : {data_info.get('path')} [{d_status}]")
 
         if args.dry_run:
             print("  Sample templates (first 5):")
             for src, info in list(templates.items())[:5]:
-                print(f"    - {src:12s} -> {info['uuid']} ({'cached' if info['cached'] else 'pending'})")
+                print(
+                    f"    - {src:12s} -> {info['uuid']} ({'cached' if info['cached'] else 'pending'})"
+                )
 
     total_elapsed = time.perf_counter() - t_start
     print("\n" + "=" * 70)
     print(f"Completed in {total_elapsed:.2f}s")
-    print(f"Total: {total_written} templates written, {total_cached} cache hits.")
+    print(
+        f"Total: {total_written} templates written, {total_cached} cache hits, "
+        f"{total_pending} pending."
+    )
     print("=" * 70 + "\n")
 
 
-if __name__ == '__main__':
+if __name__ == "__main__":
     main()

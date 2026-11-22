@@ -17,7 +17,7 @@ python -m qpym2.run.run_create_staging -e nersc -a base
 ```
 
 Options `-e/--environment`, `-a/--analysis`, `-s/--staging`, and
-`-m/--models` select config tiers. The data directory positional argument is
+`-p/--execution-profile` select config tiers. The data directory positional argument is
 required; pass `.` explicitly to initialize the current directory. Existing
 matching files are left untouched unless `--force` is supplied. Use
 `--with-examples` to copy the repository's example `study.yaml` files into

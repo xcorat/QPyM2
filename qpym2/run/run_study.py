@@ -17,7 +17,6 @@ Usage:
 
 import argparse
 import sys
-from omegaconf import OmegaConf
 
 from qpym2.studies import assemble_study
 
@@ -80,7 +79,7 @@ def parse_args():
     parser.add_argument(
         "--save-trace",
         action="store_true",
-        default=False,
+        default=None,
         help="Persist full ArviZ posterior traces (.nc)",
     )
     parser.add_argument(
@@ -188,7 +187,7 @@ def parse_args():
     parser.add_argument(
         "--stat-only",
         action="store_true",
-        default=False,
+        default=None,
         help="Sample raw JAGS chain without covariance matrix perturbation (stat-only)",
     )
     parser.add_argument(
@@ -212,32 +211,32 @@ def parse_args():
     parser.add_argument(
         "--xmin",
         type=float,
-        default=15.0,
-        help="Minimum n_inj threshold for linear calibration fit (default: 15.0)",
+        default=None,
+        help="Minimum n_inj threshold for linear calibration fit (default: from config or 15.0)",
     )
     parser.add_argument(
         "--seed",
         type=int,
-        default=42,
-        help="Master RNG seed for bias toys (default: 42)",
+        default=None,
+        help="Master RNG seed for toys/systematics (default: from config or 42)",
     )
     parser.add_argument(
         "--prior-width",
         choices=["5sig", "10sig", "syst", "2syst"],
-        default="5sig",
-        help="Prior width mode",
+        default=None,
+        help="Prior width mode (default: from model config)",
     )
     parser.add_argument(
         "--chains",
         type=int,
-        default=8,
-        help="Number of MCMC chains",
+        default=None,
+        help="Number of MCMC chains (default: from execution profile / study config)",
     )
     parser.add_argument(
         "--draws",
         type=int,
-        default=20000,
-        help="Number of MCMC draws per chain",
+        default=None,
+        help="Number of MCMC draws per chain (default: from execution profile / study config)",
     )
     parser.add_argument(
         "-o",
@@ -260,31 +259,24 @@ def parse_args():
 def main():
     args = parse_args()
 
+    all_overrides = list(args.overrides or [])
+    if getattr(args, "category", None) is not None:
+        all_overrides.append(f"syst.category={args.category}")
+    if getattr(args, "dq_mode", None) is not None:
+        all_overrides.append(f"syst.dq_mode={args.dq_mode}")
+    if getattr(args, "n_dq", None) is not None:
+        all_overrides.append(f"syst.n_samples={args.n_dq}")
+    if getattr(args, "lss_data_path", None) is not None:
+        all_overrides.append(f"syst.lss_data_path={args.lss_data_path}")
+
     print(f"\n[INFO] Assembling study from '{args.study_dir}'...")
     try:
-        study = assemble_study(args.study_dir, overrides=args.overrides)
+        study = assemble_study(args.study_dir, overrides=all_overrides or None)
     except Exception as e:
         print(f"[ERROR] Failed to assemble study: {e}", file=sys.stderr)
         sys.exit(1)
 
     print(f"[INFO] Successfully assembled {study}.")
-
-    if getattr(args, "category", None):
-        if not hasattr(study.cfg, "syst") or study.cfg.syst is None:
-            study.cfg.syst = OmegaConf.create({})
-        study.cfg.syst.category = args.category
-    if getattr(args, "dq_mode", None):
-        if not hasattr(study.cfg, "syst") or study.cfg.syst is None:
-            study.cfg.syst = OmegaConf.create({})
-        study.cfg.syst.dq_mode = args.dq_mode
-    if getattr(args, "n_dq", None):
-        if not hasattr(study.cfg, "syst") or study.cfg.syst is None:
-            study.cfg.syst = OmegaConf.create({})
-        study.cfg.syst.n_samples = args.n_dq
-    if getattr(args, "lss_data_path", None):
-        if not hasattr(study.cfg, "syst") or study.cfg.syst is None:
-            study.cfg.syst = OmegaConf.create({})
-        study.cfg.syst.lss_data_path = args.lss_data_path
 
     # 1. Manifest generation if requested
     if args.save_manifest:
@@ -344,8 +336,8 @@ def main():
             bias_min=args.bias_min,
             bias_max=args.bias_max,
             seed=args.seed,
-            chains=args.chains if args.chains != 8 else 4,
-            draws=args.draws if args.draws != 20000 else 2000,
+            chains=args.chains,
+            draws=args.draws,
             force=args.force_fits,
             verbose=args.verbose,
         )
@@ -365,8 +357,8 @@ def main():
         study.run_sens_toys(
             n_toys=args.n_toys,
             seed=args.seed,
-            chains=args.chains if args.chains != 8 else 4,
-            draws=args.draws if args.draws != 20000 else 2000,
+            chains=args.chains,
+            draws=args.draws,
             force=args.force_fits,
             verbose=args.verbose,
         )
@@ -386,8 +378,8 @@ def main():
         study.run_syst(
             n_samples=args.n_samples,
             seed=args.seed,
-            chains=args.chains if args.chains != 8 else 2,
-            draws=args.draws if args.draws != 20000 else 2500,
+            chains=args.chains,
+            draws=args.draws,
             stat_only=args.stat_only,
             force=args.force_fits,
             save_traces=args.save_trace,

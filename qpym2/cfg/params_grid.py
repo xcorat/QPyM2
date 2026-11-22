@@ -14,7 +14,7 @@ The non-prefixed names define the **default batch-job grid** used by
 # ---------------------------------------------------------------------------
 ALL_CO_CUTS   = [None, 'gamma10', 'v150', 'gamma10_v150']
 ALL_NDBD_CUTS = [None, 'u1775', 'u1740']
-ALL_CO_SHIFTS = [0.0, 0.3, 0.5, 0.8, 1.0, 1.2, 1.5]
+ALL_CO_SHIFTS = [0.0, 0.3, 0.5, 0.8, 1.0, 1.2, 1.5, 1.8, 2.0]
 ALL_FIT_TYPES = ['toys', 'sens', 'bias']
 
 # ---------------------------------------------------------------------------

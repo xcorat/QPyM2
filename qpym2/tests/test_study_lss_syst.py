@@ -11,9 +11,45 @@ import pandas as pd
 import pytest
 from omegaconf import OmegaConf
 
+from qpym2.cfg.layout import Layout
+from qpym2.cfg.load import Config
+from qpym2.cfg.model import Model
+from qpym2.cfg.run import Run
+from qpym2.cfg.staging import Staging
 from qpym2.studies.point import StudyPoint
 from qpym2.studies.study import Study
 from qpym2.syst.io import load_syst_result
+
+
+def _make_cfg(tmp_path: Path) -> Config:
+    paths = Layout(
+        data_root=tmp_path,
+        cuore_data_root=tmp_path / "cuore",
+        staging=tmp_path / "staging",
+        fit=tmp_path / "fit",
+        fit_data=tmp_path / "fit_data",
+        plots=tmp_path / "plots",
+        bm_dir=tmp_path / "bm",
+        bkg_mc=tmp_path / "bkg",
+        ndbd_mc=tmp_path / "ndbd",
+        jags=tmp_path / "dummy_jags.h5",
+    )
+    model = Model(
+        key="tech_note_200",
+        name="hmu_tech_note",
+        roi=(2400.0, 2570.0),
+        threshold=200.0,
+        bin_size=2.5,
+        smooth=None,
+        components=({"name": "co60", "filter_regex": "co60"},),
+    )
+    return Config(
+        paths=paths,
+        stage=Staging(),
+        model=model,
+        run=Run(),
+        models={"tech_note_200": model},
+    )
 
 
 class MockPosteriorVar:
@@ -121,24 +157,12 @@ def test_study_point_run_lss_sscl_with_mock(tmp_path, monkeypatch):
         skip_roi = None
 
     monkeypatch.setattr(
-        "qpym2.storage.fits.resolve_storage_coords",
-        lambda *args, **kwargs: (None, MockHM(), None, None),
-    )
-    monkeypatch.setattr(
         "qpym2.storage.fits.resolve_fit_template_uuids",
         lambda *args, **kwargs: ({}, "base_uuid", "co_uuid", "ndbd_uuid"),
     )
     monkeypatch.setattr(
         "qpym2.storage.fits.assemble_fit_components",
         lambda **kwargs: (pd.DataFrame(index=["co60"]), pd.DataFrame(index=["ndbd"]), None, None),
-    )
-    monkeypatch.setattr(
-        "qpym2.cfg.config_builders.get_comp_cfg",
-        lambda *args, **kwargs: [{"name": "co60", "filter_regex": "co60"}],
-    )
-    monkeypatch.setattr(
-        "qpym2.cfg.config_builders.get_jags_path",
-        lambda *args, **kwargs: "dummy_jags.h5",
     )
 
     # Mock lss_params
@@ -170,9 +194,11 @@ def test_study_point_run_lss_sscl_with_mock(tmp_path, monkeypatch):
         samples = np.abs(np.random.normal(loc=13.0, scale=1.5, size=200))
         return MockTrace(samples)
 
-    dummy_cfg = OmegaConf.create({})
+    cfg = _make_cfg(tmp_path)
     csv_path, h5_path = point.run_syst_lss(
-        cfg=dummy_cfg,
+        paths=cfg.paths,
+        stage=cfg.stage,
+        model=cfg.model,
         study_dir=study_dir,
         category="lss_sscl",
         datasets=datasets,
@@ -231,24 +257,12 @@ def test_study_point_run_lss_dq_with_mock(tmp_path, monkeypatch):
         skip_roi = None
 
     monkeypatch.setattr(
-        "qpym2.storage.fits.resolve_storage_coords",
-        lambda *args, **kwargs: (None, MockHM(), None, None),
-    )
-    monkeypatch.setattr(
         "qpym2.storage.fits.resolve_fit_template_uuids",
         lambda *args, **kwargs: ({}, "base_uuid", "co_uuid", "ndbd_uuid"),
     )
     monkeypatch.setattr(
         "qpym2.storage.fits.assemble_fit_components",
         lambda **kwargs: (pd.DataFrame(index=["co60"]), pd.DataFrame(index=["ndbd"]), None, None),
-    )
-    monkeypatch.setattr(
-        "qpym2.cfg.config_builders.get_comp_cfg",
-        lambda *args, **kwargs: [{"name": "co60", "filter_regex": "co60"}],
-    )
-    monkeypatch.setattr(
-        "qpym2.cfg.config_builders.get_jags_path",
-        lambda *args, **kwargs: "dummy_jags.h5",
     )
 
     # Mock lss_params
@@ -280,9 +294,11 @@ def test_study_point_run_lss_dq_with_mock(tmp_path, monkeypatch):
         samples = np.abs(np.random.normal(loc=14.0, scale=1.5, size=200))
         return MockTrace(samples)
 
-    dummy_cfg = OmegaConf.create({})
+    cfg = _make_cfg(tmp_path)
     csv_path, h5_path = point.run_syst_lss(
-        cfg=dummy_cfg,
+        paths=cfg.paths,
+        stage=cfg.stage,
+        model=cfg.model,
         study_dir=study_dir,
         category="lss_dq",
         datasets=datasets,
@@ -342,17 +358,12 @@ def test_study_collect_syst_results_lss_sscl(tmp_path):
     )
     df_task.to_csv(tasks_dir / "syst_lss_sscl_p0.csv", index=False)
 
-    study_cfg = OmegaConf.create(
-        {
-            "study": {"name": "test_lss_sscl"},
-            "syst": {"category": "lss_sscl"},
-        }
-    )
     study = Study(
         name="test_lss_sscl",
-        cfg=study_cfg,
+        cfg=_make_cfg(tmp_path),
         points=[p0],
         study_dir=study_dir,
+        spec={"study": {"name": "test_lss_sscl"}, "syst": {"category": "lss_sscl"}},
     )
 
     nom_post = np.random.normal(loc=10.0, scale=1.0, size=1000)
@@ -420,17 +431,15 @@ def test_study_collect_syst_results_lss_dq(tmp_path):
         )
     pd.DataFrame(dq_rows).to_csv(tasks_dir / "syst_lss_dq_p0.csv", index=False)
 
-    study_cfg = OmegaConf.create(
-        {
-            "study": {"name": "test_lss_dq"},
-            "syst": {"category": "lss_dq", "dq_mode": "pm1"},
-        }
-    )
     study = Study(
         name="test_lss_dq",
-        cfg=study_cfg,
+        cfg=_make_cfg(tmp_path),
         points=[p0],
         study_dir=study_dir,
+        spec={
+            "study": {"name": "test_lss_dq"},
+            "syst": {"category": "lss_dq", "dq_mode": "pm1"},
+        },
     )
 
     nom_post = np.random.normal(loc=10.0, scale=0.8, size=1000)

@@ -3,12 +3,7 @@
 import argparse
 import json
 
-from qpym2.cfg.config_builders import (
-    build_staging_config,
-    get_jags_path,
-    validate_staging_coverage,
-)
-from qpym2.cfg.hydra_adapter import get_config
+from qpym2.cfg.load import Config, from_cfg, load
 from qpym2.io.staging_writer import execute_staging
 from qpym2.run.staging_plan import STAGING_ROLES, build_staging_tasks, staging_preview
 
@@ -53,16 +48,19 @@ def parse_args(argv=None):
 
 
 def _resolve_plan(cfg, roles=None, model_key=None, additional_coverage_margin=0.0):
-    staging_cfg = build_staging_config(cfg)
+    typed_cfg = cfg if isinstance(cfg, Config) else from_cfg(cfg, require_staging_contract=True)
+    stage = typed_cfg.stage.require_contract()
+    staging_cfg = stage.to_legacy_dict()
     tasks = build_staging_tasks(
         staging_cfg=staging_cfg,
-        jags_fpath=get_jags_path(cfg),
+        jags_fpath=str(typed_cfg.paths.require("jags")),
         include_roles=roles,
     )
     preview = staging_preview(staging_cfg, tasks)
     if model_key is not None:
-        preview["coverage_compatibility"] = validate_staging_coverage(
-            cfg, model_key, additional_margin=additional_coverage_margin
+        preview["coverage_compatibility"] = stage.check(
+            typed_cfg.get_model(model_key),
+            additional_margin=additional_coverage_margin,
         )
     elif additional_coverage_margin != 0.0:
         raise ValueError("--model-key is required when requesting additional coverage.")
@@ -80,10 +78,12 @@ def main(argv=None):
     args = parse_args(argv)
     if args.overwrite and not args.execute:
         raise ValueError("--overwrite requires --execute.")
-    cfg = get_config(
+    cfg = load(
         environment=args.environment,
         staging=args.staging,
-        analysis=args.analysis or args.environment,
+        analysis=args.analysis,
+        model_key=args.model_key or "default",
+        require_staging_contract=True,
     )
     staging_cfg, tasks, preview = _resolve_plan(
         cfg,

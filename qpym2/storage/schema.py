@@ -29,6 +29,33 @@ def normalize_cut_string(cut: Optional[str]) -> Optional[str]:
     return ' && '.join(tokens)
 
 
+def _normalize_mapping(
+    mapping: Optional[Dict[str, Any]],
+    *,
+    normalize_numbers: bool = False,
+    recurse_sequences: bool = False,
+) -> Optional[Dict[str, Any]]:
+    """Sort dictionary keys and optionally round numeric entries to fixed precision.
+
+    Note: ``bool`` is preserved as ``int`` subclass when ``normalize_numbers=True``
+    to keep v1 ``<output_UUID>`` compatibility with existing on-disk archives.
+    """
+    if not mapping:
+        return None
+    normalized: Dict[str, Any] = {}
+    for k, v in sorted(mapping.items()):
+        if recurse_sequences and isinstance(v, (list, tuple)):
+            normalized[k] = [
+                normalize_float(x) if (normalize_numbers and isinstance(x, (int, float))) else x
+                for x in v
+            ]
+        elif normalize_numbers and isinstance(v, (int, float)):
+            normalized[k] = normalize_float(v)
+        else:
+            normalized[k] = v
+    return normalized
+
+
 def build_template_hash_dict(
     component: Optional[str] = None,
     staging_id: str = "v1",
@@ -57,39 +84,23 @@ def build_template_hash_dict(
     Returns:
         Canonical parameter dictionary ready for deterministic hashing.
     """
-    normalized_cuts: Dict[str, Optional[str]] = {}
-    if cuts:
-        for k, v in sorted(cuts.items()):
-            normalized_cuts[k] = normalize_cut_string(v)
-
-    normalized_transforms: Optional[Dict[str, Any]] = None
-    if transforms:
-        normalized_transforms = {}
-        for k, v in sorted(transforms.items()):
-            if isinstance(v, (int, float)):
-                normalized_transforms[k] = normalize_float(v)
-            else:
-                normalized_transforms[k] = v
-
-    normalized_grouping: Optional[Dict[str, Any]] = None
-    if grouping:
-        normalized_grouping = {k: grouping[k] for k in sorted(grouping.keys())}
+    normalized_cuts: Dict[str, Optional[str]] = (
+        {k: normalize_cut_string(v) for k, v in sorted(cuts.items())} if cuts else {}
+    )
 
     return {
         'schema_version': int(schema_version),
         'staging_id': str(staging_id),
         'cuts': normalized_cuts,
-        'transforms': normalized_transforms,
-        'grouping': normalized_grouping,
+        'transforms': _normalize_mapping(transforms, normalize_numbers=True),
+        'grouping': _normalize_mapping(grouping),
         'norm': str(norm) if norm is not None else None,
     }
 
 
 def normalize_mcmc_dict(mcmc: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
     """Normalize MCMC sampling parameters for execution metadata."""
-    if not mcmc:
-        return None
-    return {k: mcmc[k] for k in sorted(mcmc.keys())}
+    return _normalize_mapping(mcmc)
 
 
 def build_fit_hash_dict(
@@ -127,44 +138,13 @@ def build_fit_hash_dict(
     """
     sorted_templates = {k: str(templates[k]) for k in sorted(templates.keys())}
 
-    norm_smoothing = {k: smoothing[k] for k in sorted(smoothing.keys())} if smoothing else None
-
-    norm_priors = None
-    if priors:
-        norm_priors = {}
-        for k, v in sorted(priors.items()):
-            if isinstance(v, (int, float)):
-                norm_priors[k] = normalize_float(v)
-            else:
-                norm_priors[k] = v
-
-    norm_roi = None
-    if roi_settings:
-        norm_roi = {}
-        for k, v in sorted(roi_settings.items()):
-            if isinstance(v, (list, tuple)):
-                norm_roi[k] = [normalize_float(x) if isinstance(x, (int, float)) else x for x in v]
-            elif isinstance(v, (int, float)):
-                norm_roi[k] = normalize_float(v)
-            else:
-                norm_roi[k] = v
-
-    norm_study = None
-    if study_context:
-        norm_study = {}
-        for k, v in sorted(study_context.items()):
-            if isinstance(v, (int, float)):
-                norm_study[k] = normalize_float(v)
-            else:
-                norm_study[k] = v
-
     return {
         'schema_version': int(schema_version),
         'model_name': str(model_name),
         'data_source': str(data_source),
         'templates': sorted_templates,
-        'smoothing': norm_smoothing,
-        'priors': norm_priors,
-        'roi_settings': norm_roi,
-        'study_context': norm_study,
+        'smoothing': _normalize_mapping(smoothing),
+        'priors': _normalize_mapping(priors, normalize_numbers=True),
+        'roi_settings': _normalize_mapping(roi_settings, normalize_numbers=True, recurse_sequences=True),
+        'study_context': _normalize_mapping(study_context, normalize_numbers=True),
     }

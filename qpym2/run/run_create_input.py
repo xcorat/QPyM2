@@ -22,6 +22,7 @@ from qpym2.cfg.model_utils import build_model_grid
 from qpym2.cfg.params_grid import ALL_CO_CUTS, ALL_NDBD_CUTS, ALL_CO_SHIFTS
 from qpym2.fit.create_m2uv import create_input
 from qpym2.fit.params import model_cfg
+from qpym2.run._cli import add_config_args, add_model_point_args
 from qpym2.utils.logging import debug
 
 def parse_args():
@@ -45,21 +46,8 @@ Examples:
         """
     )
 
-    parser.add_argument(
-        '--environment', '-e',
-        default=None,
-        help='Environment name (default from config: local)'
-    )
-    parser.add_argument(
-        '--analysis', '-a',
-        default=None,
-        help='Analysis profile name (default from config: base)'
-    )
-    parser.add_argument(
-        '--model-key', '-m',
-        default='default',
-        help='Model key in config/analysis/ (default: default)'
-    )
+    add_config_args(parser)
+    add_model_point_args(parser, model_default='default')
 
     parser.add_argument(
         '--ndbd-syst',
@@ -74,16 +62,6 @@ Examples:
     )
 
     # Single grid-point args (for SLURM array parallelism)
-    parser.add_argument(
-        '--co-cut',
-        default=None,
-        help='Single co_cut value (e.g. gamma10_v150).'
-    )
-    parser.add_argument(
-        '--ndbd-cutoff',
-        default=None,
-        help='Single ndbd_cutoff value (e.g. u1740)'
-    )
     parser.add_argument(
         '--co-shifts',
         nargs='+',
@@ -103,7 +81,7 @@ def main(args=None):
     # Load Hydra configuration
     config = get_config(
         environment=args.environment,
-        analysis=args.analysis
+        analysis=args.analysis,
     )
 
     jags_fpath, input_cfg, write_cfg, h2uv_model = _build_input_context(
@@ -127,7 +105,7 @@ def main(args=None):
         # Default grid (full-grid / single-node mode)
         co_cuts      = ALL_CO_CUTS[3:4]    # ['gamma10_v150']
         ndbd_cutoffs = ALL_NDBD_CUTS[2:3]  # ['u1740']
-        co_shifts    = ALL_CO_SHIFTS[3:]   # [0.8, 1.0, 1.2, 1.5]
+        co_shifts    = ALL_CO_SHIFTS[:2]   # [0.8, 1.0, 1.2, 1.5]
 
     fit_models = build_model_grid(
         h2uv_model,
@@ -179,7 +157,7 @@ def ndbd_syst_main(args=None):
     analysis = args.analysis if args.analysis else args.environment
     cfg = get_config(
         environment=args.environment,
-        analysis=analysis
+        analysis=analysis,
     )
 
     jags_fpath, input_cfg, write_cfg, h2uv_model = _build_input_context(cfg)

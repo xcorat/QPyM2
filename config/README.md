@@ -1,6 +1,6 @@
 # QPyM2 Configuration System (v0.6)
 
-QPyM2 uses [Hydra](https://hydra.cc/) + [OmegaConf](https://omegaconf.readthedocs.io/) loaded programmatically via `qpym2.cfg.hydra_adapter.HydraConfigManager`.
+QPyM2 uses [Hydra](https://hydra.cc/) + [OmegaConf](https://omegaconf.readthedocs.io/) composed programmatically via `qpym2.cfg.load()` into typed dataclasses (`Config`, `Layout`, `Staging`, `Model`, `Point`, `Run`). Compatibility adapters (`hydra_adapter.py`, `config_builders.py`) remain for untouched legacy runners.
 
 Configuration is structured into decoupled Hydra groups that compose together
 into a complete analysis configuration.
@@ -42,7 +42,7 @@ Defines the data transformation contract to produce staged ROOT `uvtree` files f
 
 ### 3. Analysis (`config/analysis/`)
 Defines the baseline physical definitions and standard cut options:
-- **`base.yaml`**: Baseline background MC component groupings (`co60`, `u238`, `th232`, `others`), standard cuts dictionaries, and named model settings. Smoothing, prior width, and JAGS chain sample count are model-owned.
+- **`base.yaml`**: Baseline background MC component groupings (`co60`, `u238`, `th232`, `others`), standard cuts dictionaries (`cuts.co_cuts`, `cuts.ndbd_cutoff`), `default_model`, shared `model_defaults` (`smoothing`, `prior_width`, `mkchain_samples`, `roi.{esum_min, esum_max}`, `cuts.roi_cuts`), and per-model overrides (`models.*`). Smoothing, prior width, and JAGS chain sample count are model-owned.
 
 ### 4. Execution profiles (`config/execution_profiles/`)
 Defines defaults for sampling and execution resources:
@@ -61,33 +61,36 @@ Paths in configuration are resolved using predictable rules:
 
 ## Programmatic Loading
 
-QPyM2 loads configurations programmatically without `@hydra.main` decorators:
+QPyM2 loads configurations programmatically into typed value objects without `@hydra.main` decorators:
 
 ```python
-from qpym2.cfg.hydra_adapter import HydraConfigManager, get_config
+from qpym2.cfg import load
+from qpym2.cfg.point import Point
 
 # Load default composition (environments=local, staging=default, analysis=base,
 # execution_profiles=nominal)
-cfg = HydraConfigManager.get_config()
+cfg = load()
 
-# Load with environment and CLI-style overrides
-cfg = HydraConfigManager.get_config(
+# Access resolved paths, staging contract, selected model, and execution defaults
+fit_data_dir = cfg.paths.fit_data
+h2uv_model = cfg.model.h2uv
+mcmc_chains = cfg.run.chains
+
+# Load with environment, model selection, and CLI-style overrides
+cfg = load(
     environment="nersc",
-    overrides=["models.tech_note_200.binning.bin_size=1.0"]
+    model_key="tech_note_250",
+    overrides=["models.tech_note_250.binning.bin_size=1.0"],
 )
 
-# Select a different execution profile
-cfg = HydraConfigManager.get_config(execution_profile="nominal")
+# Resolve point-level cuts and shift parameters
+pt = Point(co_cut="gamma10_v150", ndbd_cutoff="u1740", co_shift=0.8)
+resolved_cuts = pt.resolve_cuts(cfg.model)
 ```
 
-## Helper Bridges (`qpym2.cfg.config_builders`)
+## Legacy Compatibility Shims (`qpym2.cfg.hydra_adapter`, `qpym2.cfg.config_builders`)
 
-`qpym2.cfg.config_builders` provides bridge functions adapting OmegaConf `DictConfig` structures to the plain dictionaries expected by runners:
-- `build_staging_config(cfg)`: Extracts staging paths, tree names, and merged staging cuts.
-- `build_input_config(cfg, model_key=...)`: Builds input creation configurations.
-- `get_h2uv_model(cfg, model_key=...)`: Instantiates `TempConfig` histogram model with rotated coordinate bounds ($u, v$).
-- `get_comp_cfg(cfg, model_key=...)`: Retrieves component groupings, allowing model-specific overrides.
-- `get_artifact_store_dir(cfg)`: Resolves the centralized artifact store directory path.
+Untouched legacy runners (`run_create_input.py`, `run_single_fit.py`, `run_fits.py`, `run_toy_*`, `run_syst_*`) continue to call `HydraConfigManager.get_config` / `get_config` and `qpym2.cfg.config_builders`, which are implemented as thin compatibility shims delegating to the typed config objects.
 
 ---
 

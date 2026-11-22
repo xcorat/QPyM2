@@ -4,13 +4,20 @@ Core storage backend routines for reading and writing templates, data, and fits.
 Delegates storage layout and file access without modifying legacy qpym2/io modules.
 """
 
+import os
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 import h5py
 import numpy as np
 import pandas as pd
 
-from qpym2.storage.metadata import write_hdf5_metadata, read_hdf5_metadata
+from qpym2.storage.metadata import (
+    read_hdf5_metadata,
+    read_metadata_attrs,
+    write_hdf5_metadata,
+    write_metadata_attrs,
+)
+from qpym2.storage.paths import atomic_temp_path, fit_artifact_paths
 
 HIST_DATASET_KEY = "hist"
 DATA_DATASET_KEY = "data"
@@ -18,15 +25,61 @@ EDGES_GROUP_KEY = "hist_edges"
 COMPONENTS_KEY = "components"
 
 
-def _ensure_parent_dir(path: Path) -> None:
-    """Ensure the parent directory of a path exists."""
-    path.parent.mkdir(parents=True, exist_ok=True)
+def _write_array_h5(
+    path: Union[str, Path],
+    array: np.ndarray,
+    dataset_key: str,
+    *,
+    edges: Optional[Sequence[np.ndarray]] = None,
+    metadata: Optional[Dict[str, Any]] = None,
+    overwrite: bool = False,
+    label: str = "Artifact",
+) -> Path:
+    """Atomically write an array dataset, optional axis edges, and metadata to HDF5."""
+    p = Path(path)
+    if p.exists() and not overwrite:
+        raise FileExistsError(f"{label} already exists: {p}. Pass overwrite=True to replace.")
+
+    with atomic_temp_path(p, suffix=".h5") as tmp_path:
+        with h5py.File(tmp_path, "w") as h5f:
+            h5f.create_dataset(dataset_key, data=array)
+            if edges is not None:
+                egrp = h5f.create_group(EDGES_GROUP_KEY)
+                for i, edge in enumerate(edges):
+                    egrp.create_dataset(str(i), data=edge)
+            if metadata:
+                write_metadata_attrs(h5f, metadata)
+        os.replace(tmp_path, p)
+
+    return p
+
+
+def _read_array_h5(
+    path: Union[str, Path],
+    dataset_key: str,
+    *,
+    label: str = "Artifact",
+) -> Tuple[np.ndarray, Optional[List[np.ndarray]], Dict[str, Any]]:
+    """Read an array dataset, optional axis edges, and metadata from HDF5."""
+    p = Path(path)
+    if not p.exists():
+        raise FileNotFoundError(f"{label} file not found: {p}")
+
+    with h5py.File(p, "r") as h5f:
+        arr = h5f[dataset_key][:]
+        edges = None
+        if EDGES_GROUP_KEY in h5f:
+            egrp = h5f[EDGES_GROUP_KEY]
+            edges = [egrp[str(i)][:] for i in sorted(int(k) for k in egrp.keys())]
+        metadata = read_metadata_attrs(h5f)
+
+    return arr, edges, metadata
 
 
 def write_template(
     path: Union[str, Path],
     hist: np.ndarray,
-    edges: Optional[List[np.ndarray]] = None,
+    edges: Optional[Sequence[np.ndarray]] = None,
     metadata: Optional[Dict[str, Any]] = None,
     overwrite: bool = False,
 ) -> Path:
@@ -36,30 +89,22 @@ def write_template(
     Args:
         path: Destination path (<component_name>_<input_UUID>.h5).
         hist: Numpy array representing the 2D template histogram.
-        edges: Optional list of bin edge arrays.
+        edges: Optional sequence of bin edge arrays.
         metadata: Optional metadata dictionary to persist in HDF5 attributes.
         overwrite: If True, overwrite existing file.
 
     Returns:
         Path to written file.
     """
-    p = Path(path)
-    if p.exists() and not overwrite:
-        raise FileExistsError(f"Template already exists: {p}. Pass overwrite=True to replace.")
-
-    _ensure_parent_dir(p)
-
-    with h5py.File(p, "w") as h5f:
-        h5f.create_dataset(HIST_DATASET_KEY, data=hist)
-        if edges is not None:
-            egrp = h5f.create_group(EDGES_GROUP_KEY)
-            for i, e in enumerate(edges):
-                egrp.create_dataset(str(i), data=e)
-
-    if metadata:
-        write_hdf5_metadata(p, metadata)
-
-    return p
+    return _write_array_h5(
+        path,
+        hist,
+        HIST_DATASET_KEY,
+        edges=edges,
+        metadata=metadata,
+        overwrite=overwrite,
+        label="Template",
+    )
 
 
 def read_template(
@@ -74,25 +119,13 @@ def read_template(
     Returns:
         Tuple of (hist, edges, metadata).
     """
-    p = Path(path)
-    if not p.exists():
-        raise FileNotFoundError(f"Template file not found: {p}")
-
-    with h5py.File(p, "r") as h5f:
-        hist = h5f[HIST_DATASET_KEY][:]
-        edges = None
-        if EDGES_GROUP_KEY in h5f:
-            egrp = h5f[EDGES_GROUP_KEY]
-            edges = [egrp[str(i)][:] for i in sorted(int(k) for k in egrp.keys())]
-
-    metadata = read_hdf5_metadata(p)
-    return hist, edges, metadata
+    return _read_array_h5(path, HIST_DATASET_KEY, label="Template")
 
 
 def write_observed_data(
     path: Union[str, Path],
     data: np.ndarray,
-    edges: Optional[List[np.ndarray]] = None,
+    edges: Optional[Sequence[np.ndarray]] = None,
     metadata: Optional[Dict[str, Any]] = None,
     overwrite: bool = False,
 ) -> Path:
@@ -102,30 +135,22 @@ def write_observed_data(
     Args:
         path: Destination path (data.h5 or data_blinded.h5).
         data: Numpy array of observed data.
-        edges: Optional list of bin edge arrays.
+        edges: Optional sequence of bin edge arrays.
         metadata: Optional metadata dictionary.
         overwrite: If True, overwrite existing file.
 
     Returns:
         Path to written file.
     """
-    p = Path(path)
-    if p.exists() and not overwrite:
-        raise FileExistsError(f"Data file already exists: {p}. Pass overwrite=True to replace.")
-
-    _ensure_parent_dir(p)
-
-    with h5py.File(p, "w") as h5f:
-        h5f.create_dataset(DATA_DATASET_KEY, data=data)
-        if edges is not None:
-            egrp = h5f.create_group(EDGES_GROUP_KEY)
-            for i, e in enumerate(edges):
-                egrp.create_dataset(str(i), data=e)
-
-    if metadata:
-        write_hdf5_metadata(p, metadata)
-
-    return p
+    return _write_array_h5(
+        path,
+        data,
+        DATA_DATASET_KEY,
+        edges=edges,
+        metadata=metadata,
+        overwrite=overwrite,
+        label="Data",
+    )
 
 
 def read_observed_data(
@@ -140,19 +165,7 @@ def read_observed_data(
     Returns:
         Tuple of (data, edges, metadata).
     """
-    p = Path(path)
-    if not p.exists():
-        raise FileNotFoundError(f"Data file not found: {p}")
-
-    with h5py.File(p, "r") as h5f:
-        data = h5f[DATA_DATASET_KEY][:]
-        edges = None
-        if EDGES_GROUP_KEY in h5f:
-            egrp = h5f[EDGES_GROUP_KEY]
-            edges = [egrp[str(i)][:] for i in sorted(int(k) for k in egrp.keys())]
-
-    metadata = read_hdf5_metadata(p)
-    return data, edges, metadata
+    return _read_array_h5(path, DATA_DATASET_KEY, label="Data")
 
 
 def write_fit(
@@ -179,31 +192,32 @@ def write_fit(
     Returns:
         Tuple of (h5_path, nc_path_or_None).
     """
-    prefix = Path(path_prefix)
-    _ensure_parent_dir(prefix)
-
-    h5_path = prefix.with_suffix(".h5")
-    nc_path = prefix.with_suffix(".nc") if (save_trace and trace is not None) else None
+    h5_path, nc_candidate = fit_artifact_paths(path_prefix)
+    nc_path = nc_candidate if (save_trace and trace is not None) else None
 
     if h5_path.exists() and not overwrite:
         raise FileExistsError(f"Fit file already exists: {h5_path}")
     if nc_path and nc_path.exists() and not overwrite:
         raise FileExistsError(f"Trace file already exists: {nc_path}")
 
-    # Write HDF5 components table and optional data
-    table.to_hdf(h5_path, key=COMPONENTS_KEY, mode="w")
+    with atomic_temp_path(h5_path, suffix=".h5") as tmp_h5:
+        table.to_hdf(tmp_h5, key=COMPONENTS_KEY, mode="w")
 
-    if data is not None:
-        s = pd.Series([p for p in data])
-        s.to_hdf(h5_path, key=DATA_DATASET_KEY, mode="a")
+        if data is not None:
+            s = pd.Series([p for p in data])
+            s.to_hdf(tmp_h5, key=DATA_DATASET_KEY, mode="a")
 
-    if metadata:
-        write_hdf5_metadata(h5_path, metadata)
+        if metadata:
+            write_hdf5_metadata(tmp_h5, metadata)
 
-    # Optionally persist ArviZ NetCDF trace
-    if nc_path is not None:
-        import arviz as az
-        az.to_netcdf(trace, str(nc_path))
+        if nc_path is not None:
+            import arviz as az
+
+            with atomic_temp_path(nc_path, suffix=".nc") as tmp_nc:
+                az.to_netcdf(trace, str(tmp_nc))
+                os.replace(tmp_nc, nc_path)
+
+        os.replace(tmp_h5, h5_path)
 
     return h5_path, nc_path
 
@@ -220,12 +234,7 @@ def read_fit(
     Returns:
         Tuple of (table, trace_or_None, data_or_None, metadata).
     """
-    prefix = Path(path_prefix)
-    if prefix.suffix in (".h5", ".nc"):
-        prefix = prefix.with_suffix("")
-
-    h5_path = prefix.with_suffix(".h5")
-    nc_path = prefix.with_suffix(".nc")
+    h5_path, nc_path = fit_artifact_paths(path_prefix)
 
     if not h5_path.exists():
         raise FileNotFoundError(f"Fit HDF5 file not found: {h5_path}")
@@ -244,6 +253,7 @@ def read_fit(
     trace = None
     if nc_path.exists():
         import arviz as az
+
         trace = az.from_netcdf(str(nc_path))
 
     return table, trace, data, metadata
@@ -261,13 +271,9 @@ def data_exists(path: Union[str, Path]) -> bool:
 
 def fit_exists(path_prefix: Union[str, Path], check_trace: bool = False) -> bool:
     """Check if fit results exist on disk."""
-    prefix = Path(path_prefix)
-    if prefix.suffix in (".h5", ".nc"):
-        prefix = prefix.with_suffix("")
-
-    h5_ok = prefix.with_suffix(".h5").is_file()
-    if not h5_ok:
+    h5_path, nc_path = fit_artifact_paths(path_prefix)
+    if not h5_path.is_file():
         return False
     if check_trace:
-        return prefix.with_suffix(".nc").is_file()
+        return nc_path.is_file()
     return True

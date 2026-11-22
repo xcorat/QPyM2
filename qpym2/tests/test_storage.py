@@ -2,8 +2,13 @@
 Unit tests for qpym2.storage (path routing, schema, hashing, metadata, backend, study).
 """
 
+import sqlite3
+import subprocess
+import sys
+
 import numpy as np
 import pandas as pd
+import pytest
 
 from qpym2.storage.schema import (
     normalize_cut_string,
@@ -25,10 +30,12 @@ from qpym2.storage.paths import (
     get_output_dir,
     get_template_path,
     get_data_path,
+    get_fit_prefix,
     get_fit_path,
     get_study_dir,
     get_study_paths,
 )
+from qpym2.storage.metadata import read_hdf5_metadata, write_hdf5_metadata
 from qpym2.storage.backend import (
     write_template,
     read_template,
@@ -249,3 +256,94 @@ def test_study_management(tmp_path):
     assert len(merged) == 2
     assert set(merged["output_uuid"]) == {"pt_001", "pt_002"}
     assert paths["results_csv"].exists()
+
+
+def test_hasher_numpy_and_length_validation():
+    payload = {
+        "int": np.int64(7),
+        "float": np.float64(1.25),
+        "flag": np.bool_(True),
+        "arr": np.array([1, 2]),
+    }
+    assert canonical_json(payload) == '{"arr":[1,2],"flag":true,"float":1.25,"int":7}'
+
+    with pytest.raises(ValueError, match="Hash length"):
+        hash_dict({"a": 1}, length=0)
+    with pytest.raises(ValueError, match="Hash length"):
+        hash_dict({"a": 1}, length=65)
+
+
+def test_dotted_fit_suffix_preservation(tmp_path):
+    out_dir = tmp_path / "output"
+    prefix = get_fit_prefix(out_dir, "a1b2c3d4e5f6", suffix="shift_0.8")
+    assert prefix == out_dir / "fit_a1b2c3d4e5f6_shift_0.8"
+    assert get_fit_path(out_dir, "a1b2c3d4e5f6", ext=".h5", suffix="shift_0.8") == (
+        out_dir / "fit_a1b2c3d4e5f6_shift_0.8.h5"
+    )
+
+    table = pd.DataFrame({"integral": [10.0]}, index=["ndbd"])
+    h5_p, _ = write_fit(prefix, table, metadata={"output_uuid": "a1b2c3d4e5f6"})
+    assert h5_p == out_dir / "fit_a1b2c3d4e5f6_shift_0.8.h5"
+    assert fit_exists(prefix)
+    assert fit_exists(h5_p)
+
+    r_table, _, _, r_meta = read_fit(prefix)
+    pd.testing.assert_frame_equal(r_table, table)
+    assert r_meta["output_uuid"] == "a1b2c3d4e5f6"
+
+
+def test_metadata_json_key_cannot_be_clobbered(tmp_path):
+    tpl_file = tmp_path / "tpl.h5"
+    write_template(tpl_file, np.ones((2, 2)))
+    write_hdf5_metadata(tpl_file, {"metadata_json": "bogus", "component": "60Co"})
+    loaded = read_hdf5_metadata(tpl_file)
+    assert loaded["component"] == "60Co"
+    assert loaded["metadata_json"] == "bogus"
+
+
+def test_study_manifest_and_collect_edge_cases(tmp_path):
+    study_dir = tmp_path / "studies" / "edge_study"
+    paths = get_study_paths(study_dir, "edge_study")
+
+    original = {"study_name": "edge_study", "points": 0}
+    write_study_manifest(paths["manifest"], original)
+    assert "created_at" not in original
+    assert "created_at" in read_study_manifest(paths["manifest"])
+
+    # Empty collect on non-existent directory creates results.csv cleanly
+    empty = collect_study_results(study_dir, "edge_study")
+    assert empty.empty
+    assert paths["results_csv"].exists()
+
+    # Deterministic CSV ordering and NaN output_uuid safety
+    tasks_dir = study_dir / "tasks"
+    tasks_dir.mkdir(parents=True)
+    init_study_db(paths["sqlite"])
+    pd.DataFrame([{"task_id": 2, "output_uuid": "pt_b"}]).to_csv(
+        tasks_dir / "b.csv", index=False
+    )
+    pd.DataFrame([{"task_id": 1, "output_uuid": "pt_a"}]).to_csv(
+        tasks_dir / "a.csv", index=False
+    )
+    pd.DataFrame([{"task_id": np.nan, "output_uuid": np.nan}]).to_csv(
+        tasks_dir / "c_nan.csv", index=False
+    )
+
+    merged = collect_study_results(study_dir, "edge_study")
+    assert list(merged["output_uuid"].dropna()) == ["pt_a", "pt_b"]
+
+    with sqlite3.connect(paths["sqlite"]) as conn:
+        rows = conn.execute("SELECT point_id, output_uuid FROM study_points ORDER BY point_id").fetchall()
+    assert rows == [("pt_a", "pt_a"), ("pt_b", "pt_b")]
+
+
+def test_storage_lazy_imports():
+    code = (
+        "import sys; "
+        "import qpym2.storage; "
+        "import qpym2.storage.paths, qpym2.storage.hasher, qpym2.storage.schema, "
+        "qpym2.storage.metadata, qpym2.storage.backend, qpym2.storage.study, "
+        "qpym2.storage.points; "
+        "assert 'pymc' not in sys.modules and 'arviz' not in sys.modules"
+    )
+    subprocess.run([sys.executable, "-c", code], check=True)

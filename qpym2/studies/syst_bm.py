@@ -7,9 +7,11 @@ import h5py
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
-from omegaconf import DictConfig
 
-from qpym2.cfg import config_builders
+from qpym2.cfg.layout import Layout
+from qpym2.cfg.model import Model
+from qpym2.cfg.run import Run
+from qpym2.cfg.staging import Staging
 from qpym2.fit.bias import apply_bias_correction
 from qpym2.io import bkg_model
 from qpym2.models import m2
@@ -23,6 +25,7 @@ from qpym2.studies._common import (
     load_bias_popt,
     patch_pymc_parallel,
     resolve_nominal_posterior,
+    resolve_task_run,
     write_task_csv_atomic,
     write_task_h5_atomic,
 )
@@ -51,23 +54,27 @@ def check_syst_bm_threshold(
 
 def run_syst_bm_threshold(
     point: Any,
-    cfg: DictConfig,
+    paths: Layout,
+    stage: Staging,
+    model: Model,
+    model_syst: Model,
     study_dir: Union[str, Path],
+    run: Optional[Run] = None,
     variant: str = "Threshold250",
-    model_key_syst: str = "tech_note_250",
     results_raw_path: Optional[Union[str, Path]] = None,
     seed: int = 42,
-    chains: int = 2,
-    draws: int = 2500,
-    tune: int = 500,
-    target_accept: float = 0.9,
-    single_core: bool = True,
+    chains: Optional[int] = None,
+    draws: Optional[int] = None,
+    tune: Optional[int] = None,
+    target_accept: Optional[float] = None,
+    single_core: Optional[bool] = None,
     bias_calibration: Optional[Union[str, Path, Dict[str, Any]]] = None,
     dedicated_bias_csv: Optional[Union[str, Path]] = None,
     fit_fn: Optional[Any] = None,
-    save_traces: bool = False,
+    save_traces: Optional[bool] = None,
     force: bool = False,
     verbose: bool = True,
+    spec: Optional[Dict[str, Any]] = None,
 ) -> Tuple[Path, Path]:
     """Execute BM threshold systematic fit (e.g. Threshold250 vs Threshold200)."""
     task_csv, task_h5 = get_task_paths(study_dir, "syst_bm_threshold", point.point_id, with_h5=True)
@@ -80,7 +87,23 @@ def run_syst_bm_threshold(
                 print(f"[{point.point_id}] BM threshold fit already completed. Skipping.")
             return task_csv, task_h5
 
-    raw_path = results_raw_path or config_builders.get_results_raw_path(cfg)
+    eff_run = resolve_task_run(
+        run=run,
+        default_chains=2,
+        default_draws=2500,
+        default_tune=500,
+        default_single_core=True,
+        chains=chains,
+        draws=draws,
+        tune=tune,
+        target_accept=target_accept,
+        single_core=single_core,
+        save_trace=save_traces,
+    )
+
+    raw_path = results_raw_path or (
+        str(paths.results_raw) if paths.results_raw is not None else None
+    )
     if not raw_path or not Path(raw_path).exists():
         default_path = Path("/data/cuore/Analysis/BMMC/inputs/ResultsRaw.h5")
         if default_path.exists():
@@ -92,27 +115,17 @@ def run_syst_bm_threshold(
 
     bm_modes = bkg_model.read_bm_variant_modes(raw_path, variant)
 
-    coords_syst, hm_syst, _, input_dir_syst = storage_fits.resolve_storage_coords(
-        cfg, model_key=model_key_syst
-    )
-    comp_cfg_raw_syst = [
-        dict(c) for c in config_builders.get_comp_cfg(cfg, model_key=model_key_syst)
-    ]
+    _, input_dir_syst = storage_fits.resolve_storage_dirs(paths.require("fit_data"), model_syst)
+    hm_syst = model_syst.h2uv
+    comp_cfg_raw_syst = model_syst.component_dicts()
+    pt = point.point
 
     fit_setup_syst = storage_fits.setup_storage_fit(
-        cfg=cfg,
-        model_key=model_key_syst,
-        co_cut=point.co_cut,
-        ndbd_cutoff=point.ndbd_cutoff,
-        co_shift=point.co_shift,
-        ndbd_shift=point.ndbd_shift,
-        blinded=point.blinded,
-        prior_width="5sig",
-        mkchain_samples=100,
-        chains=chains,
-        draws=draws,
-        tune=tune,
-        target_accept=target_accept,
+        paths=paths,
+        stage=stage,
+        model=model_syst,
+        point=pt,
+        run=eff_run,
         dry_run=False,
     )
 
@@ -122,17 +135,12 @@ def run_syst_bm_threshold(
     nominal_priors_syst = list(nominal_comps_syst["prior"])
 
     tpl_uuids, uuid_base, uuid_co, uuid_ndbd = storage_fits.resolve_fit_template_uuids(
-        cfg=cfg,
-        model_key=model_key_syst,
-        co_cut=point.co_cut,
-        ndbd_cutoff=point.ndbd_cutoff,
-        co_shift=point.co_shift,
-        ndbd_shift=point.ndbd_shift,
+        stage, model_syst, pt
     )
 
     mctable_syst, signal_df_syst, _, _ = storage_fits.assemble_fit_components(
         input_dir=input_dir_syst,
-        jags_fpath=config_builders.get_jags_path(cfg),
+        jags_fpath=str(paths.require("jags")),
         comp_cfg=comp_cfg_raw_syst,
         hm=hm_syst,
         uuid_base=uuid_base,
@@ -154,11 +162,11 @@ def run_syst_bm_threshold(
         point_id=point.point_id,
         co_shift=point.co_shift,
         dedicated_bias_csv=dedicated_bias_csv,
-        cfg=cfg,
+        spec=spec,
     )
 
     traces_dir = Path(study_dir) / "traces"
-    if save_traces:
+    if eff_run.save_trace:
         traces_dir.mkdir(parents=True, exist_ok=True)
 
     patch_pymc_parallel()
@@ -171,21 +179,21 @@ def run_syst_bm_threshold(
         trace = fit_fn(data_syst, comps_syst, xedges_syst, yedges_syst)
     else:
         fik = m2.make_fik(comps_syst, data_syst, xedges_syst, yedges_syst)
-        model = m2.m2_model(comps_syst, fik)
-        with model:
+        pm_model = m2.m2_model(comps_syst, fik)
+        with pm_model:
             trace = pm.sample(
-                draws=draws,
-                tune=tune,
-                chains=chains,
-                cores=1 if single_core else chains,
+                draws=eff_run.draws,
+                tune=eff_run.tune,
+                chains=eff_run.chains,
+                cores=1 if eff_run.single_core else eff_run.chains,
                 return_inferencedata=True,
-                target_accept=target_accept,
+                target_accept=eff_run.target_accept,
                 progressbar=False,
                 idata_kwargs={"log_likelihood": True},
                 random_seed=fit_seed,
             )
 
-    if save_traces and hasattr(trace, "to_netcdf"):
+    if eff_run.save_trace and hasattr(trace, "to_netcdf"):
         trace_path = traces_dir / f"trace_bm_threshold_{variant}_{point.point_id}.nc"
         trace.to_netcdf(str(trace_path))
 
@@ -198,7 +206,7 @@ def run_syst_bm_threshold(
         "task_id": point.task_id,
         "point_id": point.point_id,
         "model_key": point.model_key,
-        "model_key_syst": model_key_syst,
+        "model_key_syst": model_syst.key,
         "co_shift": point.co_shift,
         "ndbd_shift": point.ndbd_shift,
         "co_cut": str(point.co_cut),
@@ -226,7 +234,7 @@ def run_syst_bm_threshold(
         attrs={
             "point_id": point.point_id,
             "variant": variant,
-            "model_key_syst": model_key_syst,
+            "model_key_syst": model_syst.key,
             "category": "bm_threshold",
         },
     )
@@ -258,7 +266,14 @@ def collect_syst_bm_threshold(
 
     syst_post_raw = ndbd_samples[0] if ndbd_samples.ndim > 1 else ndbd_samples.flatten()
 
-    nom_post_raw = resolve_nominal_posterior(p, study.cfg, nominal_post)
+    nom_post_raw = resolve_nominal_posterior(
+        p,
+        study.cfg.paths,
+        study.cfg.stage,
+        study.cfg.get_model(p.model_key),
+        run=study.cfg.run,
+        nominal_post=nominal_post,
+    )
     if nom_post_raw is None:
         nom_post_raw = syst_post_raw
 
@@ -277,8 +292,8 @@ def collect_syst_bm_threshold(
     delta_left, delta_right = float(deltas[0]), float(deltas[1])
     delta_mode = float(mode_syst - mode_nom)
 
-    scfg = getattr(study.cfg, "syst", None)
-    variant = getattr(scfg, "variant", "Threshold250") if scfg else "Threshold250"
+    ssec = study.section("syst") if hasattr(study, "section") else {}
+    variant = str(ssec.get("variant", "Threshold250"))
     summary_entry = {
         "point_id": p.point_id,
         "task_id": p.task_id,
@@ -384,21 +399,25 @@ def check_syst_bm_binning(
 
 def run_syst_bm_binning(
     point: Any,
-    cfg: DictConfig,
+    paths: Layout,
+    stage: Staging,
+    model: Model,
     study_dir: Union[str, Path],
+    run: Optional[Run] = None,
     variants: Optional[List[str]] = None,
     results_raw_path: Optional[Union[str, Path]] = None,
     seed: int = 42,
-    chains: int = 2,
-    draws: int = 2500,
-    tune: int = 500,
-    target_accept: float = 0.9,
-    single_core: bool = True,
+    chains: Optional[int] = None,
+    draws: Optional[int] = None,
+    tune: Optional[int] = None,
+    target_accept: Optional[float] = None,
+    single_core: Optional[bool] = None,
     bias_calibration: Optional[Union[str, Path, Dict[str, Any]]] = None,
     fit_fn: Optional[Any] = None,
-    save_traces: bool = False,
+    save_traces: Optional[bool] = None,
     force: bool = False,
     verbose: bool = True,
+    spec: Optional[Dict[str, Any]] = None,
 ) -> Tuple[Path, Path]:
     """Execute BM binning systematic fits across variants (MinBinSize, IntraAlpha)."""
     _vars = (
@@ -419,7 +438,23 @@ def run_syst_bm_binning(
                 )
             return task_csv, task_h5
 
-    raw_path = results_raw_path or config_builders.get_results_raw_path(cfg)
+    eff_run = resolve_task_run(
+        run=run,
+        default_chains=2,
+        default_draws=2500,
+        default_tune=500,
+        default_single_core=True,
+        chains=chains,
+        draws=draws,
+        tune=tune,
+        target_accept=target_accept,
+        single_core=single_core,
+        save_trace=save_traces,
+    )
+
+    raw_path = results_raw_path or (
+        str(paths.results_raw) if paths.results_raw is not None else None
+    )
     if not raw_path or not Path(raw_path).exists():
         default_path = Path("/data/cuore/Analysis/BMMC/inputs/ResultsRaw.h5")
         if default_path.exists():
@@ -429,23 +464,17 @@ def run_syst_bm_binning(
                 f"ResultsRaw.h5 not found at '{raw_path}'. Configure infrastructure.data_files.results_raw."
             )
 
-    coords, hm, _, input_dir = storage_fits.resolve_storage_coords(cfg, model_key=point.model_key)
-    comp_cfg_raw = [dict(c) for c in config_builders.get_comp_cfg(cfg, model_key=point.model_key)]
+    _, input_dir = storage_fits.resolve_storage_dirs(paths.require("fit_data"), model)
+    hm = model.h2uv
+    comp_cfg_raw = model.component_dicts()
+    pt = point.point
 
     fit_setup = storage_fits.setup_storage_fit(
-        cfg=cfg,
-        model_key=point.model_key,
-        co_cut=point.co_cut,
-        ndbd_cutoff=point.ndbd_cutoff,
-        co_shift=point.co_shift,
-        ndbd_shift=point.ndbd_shift,
-        blinded=point.blinded,
-        prior_width="5sig",
-        mkchain_samples=100,
-        chains=chains,
-        draws=draws,
-        tune=tune,
-        target_accept=target_accept,
+        paths=paths,
+        stage=stage,
+        model=model,
+        point=pt,
+        run=eff_run,
         dry_run=False,
     )
 
@@ -455,17 +484,12 @@ def run_syst_bm_binning(
     nominal_priors = list(nominal_comps["prior"])
 
     tpl_uuids, uuid_base, uuid_co, uuid_ndbd = storage_fits.resolve_fit_template_uuids(
-        cfg=cfg,
-        model_key=point.model_key,
-        co_cut=point.co_cut,
-        ndbd_cutoff=point.ndbd_cutoff,
-        co_shift=point.co_shift,
-        ndbd_shift=point.ndbd_shift,
+        stage, model, pt
     )
 
     mctable, signal_df, _, _ = storage_fits.assemble_fit_components(
         input_dir=input_dir,
-        jags_fpath=config_builders.get_jags_path(cfg),
+        jags_fpath=str(paths.require("jags")),
         comp_cfg=comp_cfg_raw,
         hm=hm,
         uuid_base=uuid_base,
@@ -478,11 +502,11 @@ def run_syst_bm_binning(
         study_dir=study_dir,
         point_id=point.point_id,
         co_shift=point.co_shift,
-        cfg=cfg,
+        spec=spec,
     )
 
     traces_dir = Path(study_dir) / "traces"
-    if save_traces:
+    if eff_run.save_trace:
         traces_dir.mkdir(parents=True, exist_ok=True)
 
     patch_pymc_parallel()
@@ -512,18 +536,18 @@ def run_syst_bm_binning(
             model_v = m2.m2_model(comps_v, fik_v)
             with model_v:
                 trace = pm.sample(
-                    draws=draws,
-                    tune=tune,
-                    chains=chains,
-                    cores=1 if single_core else chains,
+                    draws=eff_run.draws,
+                    tune=eff_run.tune,
+                    chains=eff_run.chains,
+                    cores=1 if eff_run.single_core else eff_run.chains,
                     return_inferencedata=True,
-                    target_accept=target_accept,
+                    target_accept=eff_run.target_accept,
                     progressbar=False,
                     idata_kwargs={"log_likelihood": True},
                     random_seed=v_seed,
                 )
 
-        if save_traces and hasattr(trace, "to_netcdf"):
+        if eff_run.save_trace and hasattr(trace, "to_netcdf"):
             trace_path = traces_dir / f"trace_bm_binning_{v}_{point.point_id}.nc"
             trace.to_netcdf(str(trace_path))
 
@@ -601,7 +625,14 @@ def collect_syst_bm_binning(
     with h5py.File(task_h5, "r") as h5f:
         ndbd_samples = h5f["ndbd_samples"][:]
 
-    nom_post_raw = resolve_nominal_posterior(p, study.cfg, nominal_post)
+    nom_post_raw = resolve_nominal_posterior(
+        p,
+        study.cfg.paths,
+        study.cfg.stage,
+        study.cfg.get_model(p.model_key),
+        run=study.cfg.run,
+        nominal_post=nominal_post,
+    )
     if nom_post_raw is None:
         nom_post_raw = ndbd_samples[0]
 

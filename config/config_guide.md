@@ -1,22 +1,22 @@
 # QPyM2 Configuration Guide (v0.6)
 
-This guide documents the modern configuration architecture in QPyM2. It reflects the 4-tier Hydra layout in `config/` designed to decouple execution environments, data contracts, and physical modeling.
+This guide documents the modern configuration architecture in QPyM2. It reflects the 4-tier Hydra layout in `config/` and the typed configuration layer in `qpym2/cfg/`.
 
 ---
 
 ## 1. Architecture
 
-QPyM2 uses **Hydra + OmegaConf**, loaded **programmatically** via `qpym2.cfg.hydra_adapter.HydraConfigManager`. The entry point is `config/config.yaml`, which composes four orthogonal tiers:
+QPyM2 uses **Hydra + OmegaConf**, composed programmatically via `qpym2.cfg.load()` into frozen dataclasses (`Config`, `Layout`, `Staging`, `Model`, `Point`, `Run`). The entry point is `config/config.yaml`, which composes four orthogonal tiers:
 
 ```yaml
 # config/config.yaml
 pipeline_version: "0.6.0"
 
 defaults:
-  - environments: local   # Tier 1: System infrastructure, data roots, output paths
-  - staging: default      # Tier 2: Staging data contract (cuts, input patterns)
-  - analysis: base        # Tier 3: Physics baseline (cuts dictionary, component groupings)
-  - models: tech_note     # Tier 4: Named statistical fit models & ROI
+  - environments: local          # Tier 1: System infrastructure, data roots, output paths
+  - staging: default             # Tier 2: Staging data contract (cuts, input patterns)
+  - analysis: base               # Tier 3: Physics baseline, cuts, model_defaults, models
+  - execution_profiles: nominal  # Tier 4: Sampler and batch execution defaults
   - _self_
 ```
 
@@ -26,8 +26,8 @@ All tier files use `@package _global_` and standard `.yaml` extensions.
 |---|---|---|---|
 | **Environment** | `config/environments/` | Machine paths, data roots, storage paths, system settings | `base`, `local`, `nersc` |
 | **Staging** | `config/staging/` | Raw data matching, filtering, preselection cut contract | `default` |
-| **Analysis** | `config/analysis/` | Baseline physics definitions, standard cut alternatives | `base` |
-| **Models** | `config/models/` | Named model configurations (ROI, threshold, bin size) | `tech_note` |
+| **Analysis** | `config/analysis/` | Baseline physics definitions, cuts, `model_defaults`, `models.*` | `base` |
+| **Execution Profiles** | `config/execution_profiles/` | PyMC sampling (`run.sampler.*`), trace persistence, SLURM batch settings | `nominal` |
 
 ---
 
@@ -51,26 +51,23 @@ Specifies the transformation contract for producing staged `uvtree` ROOT files f
   ```
 - **Decoupling principle**: Staging preselection must be broad enough to encompass all downstream model ROIs, but never dependent on individual model thresholds, cutoffs, or energy shifts.
 
-### Tier 3: Analysis Conventions (`config/analysis/`)
-Defines shared component classifications and standard cuts dictionary:
+### Tier 3: Analysis & Models (`config/analysis/`)
+Defines shared component classifications, standard cuts dictionary, `default_model`, `model_defaults`, and concrete named models under `models.*`:
 - `cuts.co_cuts`: Standard selection variants (`v150`, `gamma10`, `gamma10_v150`).
 - `cuts.ndbd_cutoff`: Standard $0\nu\beta\beta$ cutoff selections (`u1740`, `u1775`).
 - `components`: Standard background groupings (`co60`, `u238`, `th232`, `others`).
+- `model_defaults` + `models`: `tech_note_200` (`threshold: 200`, `bin_size: 2.5`), `tech_note_250` (`threshold: 250`, `bin_size: 1.0`), `tech_note_150` (`threshold: 150`, `bin_size: 1.0`), and `tech_note_3comp`.
 
-### Tier 4: Models & ROI (`config/models/`)
-Defines concrete fit configurations keyed by name:
-- `tech_note_200`: `threshold: 200`, `bin_size: 2.5`, `esum_min: 2400`, `esum_max: 2570`.
-- `tech_note_250`: `threshold: 250`, `bin_size: 1.0`, `esum_min: 2400`, `esum_max: 2570`.
-- `tech_note_150`: `threshold: 150`, `bin_size: 1.0`, `esum_min: 2400`, `esum_max: 2570`.
-- `tech_note_3comp`: Component variation merging Uranium and Thorium.
+### Tier 4: Execution Profiles (`config/execution_profiles/`)
+Defines PyMC sampling defaults (`run.sampler.{chains,draws,tune,target_accept}`, `run.single_core`), `fit.save_trace`, and SLURM batch settings (`execution.batch`).
 
 ---
 
 ## 3. Path Resolution Engine
 
-Paths are resolved using deterministic rules through `qpym2.cfg.hydra_adapter.resolve_data_path`:
-1. **Explicit absolute paths**: Any path starting with `/` is treated as an absolute path and returned as-is.
-2. **Relative paths**: Any relative path is resolved relative to `cfg.infrastructure.data_root`.
+Paths are resolved deterministically in `Layout.from_cfg()` (`qpym2/cfg/layout.py`):
+1. **Explicit absolute paths**: Any path starting with `/` is resolved directly as a `Path`.
+2. **Relative paths**: Any relative path is resolved relative to `infrastructure.data_root`.
 3. **Environment variable override**: If `QPYM2_DATA_DIR` is set in the shell environment, it overrides `data_root` as the base directory for relative paths.
 
 ---
@@ -80,31 +77,25 @@ Paths are resolved using deterministic rules through `qpym2.cfg.hydra_adapter.re
 Loading configuration in Python:
 
 ```python
-from qpym2.cfg.hydra_adapter import HydraConfigManager, get_config
+from qpym2.cfg import load
+from qpym2.cfg.point import Point
 
-# Load default composition
-cfg = get_config()
+# Load default composition as typed Config bundle
+cfg = load()
 
-# Override environment or model parameters
-cfg = get_config(
+# Override environment, model key, execution profile, or YAML keys
+cfg = load(
     environment="nersc",
-    model="tech_note",
-    overrides=["models.tech_note_200.binning.bin_size=1.0"],
-)
-```
-
-Bridging to pipeline dictionaries:
-
-```python
-from qpym2.cfg.config_builders import (
-    build_staging_config,
-    build_input_config,
-    get_h2uv_model,
-    get_artifact_store_dir,
+    model_key="tech_note_250",
+    execution_profile="nominal",
+    overrides=["models.tech_note_250.binning.bin_size=1.0"],
 )
 
-staging_dict = build_staging_config(cfg)
-input_dict = build_input_config(cfg, model_key="tech_note_200")
-h2uv_model = get_h2uv_model(cfg, model_key="tech_note_200")
-store_path = get_artifact_store_dir(cfg)
+# Inspect resolved config objects
+fit_data_dir = cfg.paths.fit_data
+h2uv_model = cfg.model.h2uv
+components = cfg.model.component_dicts()
+pt = Point(co_cut="gamma10_v150", ndbd_cutoff="u1740", co_shift=0.8)
 ```
+
+For untouched legacy runners that still accept raw `DictConfig` or plain dicts, `qpym2.cfg.hydra_adapter` (`get_config`) and `qpym2.cfg.config_builders` remain available as compatibility shims.

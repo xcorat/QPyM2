@@ -7,9 +7,11 @@ import h5py
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
-from omegaconf import DictConfig
 
-from qpym2.cfg import config_builders
+from qpym2.cfg.layout import Layout
+from qpym2.cfg.model import Model
+from qpym2.cfg.run import Run
+from qpym2.cfg.staging import Staging
 from qpym2.fit.bias import apply_bias_correction
 from qpym2.io import bkg_model
 from qpym2.models import m2
@@ -23,6 +25,7 @@ from qpym2.studies._common import (
     load_bias_popt,
     patch_pymc_parallel,
     resolve_nominal_posterior,
+    resolve_task_run,
     write_task_csv_atomic,
     write_task_h5_atomic,
 )
@@ -50,21 +53,25 @@ def check_syst_mc(
 
 def run_syst_mc(
     point: Any,
-    cfg: DictConfig,
+    paths: Layout,
+    stage: Staging,
+    model: Model,
     study_dir: Union[str, Path],
+    run: Optional[Run] = None,
     n_samples: int = 100,
     seed: int = 42,
-    chains: int = 2,
-    draws: int = 2500,
-    tune: int = 500,
-    target_accept: float = 0.9,
+    chains: Optional[int] = None,
+    draws: Optional[int] = None,
+    tune: Optional[int] = None,
+    target_accept: Optional[float] = None,
     stat_only: bool = False,
-    single_core: bool = True,
+    single_core: Optional[bool] = None,
     bias_calibration: Optional[Union[str, Path, Dict[str, Any]]] = None,
     fit_fn: Optional[Any] = None,
-    save_traces: bool = False,
+    save_traces: Optional[bool] = None,
     force: bool = False,
     verbose: bool = True,
+    spec: Optional[Dict[str, Any]] = None,
 ) -> Tuple[Path, Path]:
     """Execute a batch of MC-stats (bmmc) systematic fits for this study point."""
     task_csv, task_h5 = get_task_paths(study_dir, "syst_mc", point.point_id, with_h5=True)
@@ -79,27 +86,35 @@ def run_syst_mc(
                 )
             return task_csv, task_h5
 
-    coords, hm, param_dir, input_dir = storage_fits.resolve_storage_coords(
-        cfg, model_key=point.model_key
-    )
-    jags_fpath = config_builders.get_jags_path(cfg)
-    corrmat_fpath = config_builders.get_corrmat_path(cfg) if not stat_only else None
-    comp_cfg_raw = [dict(c) for c in config_builders.get_comp_cfg(cfg, model_key=point.model_key)]
-
-    fit_setup = storage_fits.setup_storage_fit(
-        cfg=cfg,
-        model_key=point.model_key,
-        co_cut=point.co_cut,
-        ndbd_cutoff=point.ndbd_cutoff,
-        co_shift=point.co_shift,
-        ndbd_shift=point.ndbd_shift,
-        blinded=point.blinded,
-        prior_width="5sig",
-        mkchain_samples=100,
+    eff_run = resolve_task_run(
+        run=run,
+        default_chains=2,
+        default_draws=2500,
+        default_tune=500,
+        default_single_core=True,
         chains=chains,
         draws=draws,
         tune=tune,
         target_accept=target_accept,
+        single_core=single_core,
+        save_trace=save_traces,
+    )
+
+    _, input_dir = storage_fits.resolve_storage_dirs(paths.require("fit_data"), model)
+    hm = model.h2uv
+    jags_fpath = str(paths.require("jags"))
+    corrmat_fpath = (
+        str(paths.corrmat) if (not stat_only and paths.corrmat is not None) else None
+    )
+    comp_cfg_raw = model.component_dicts()
+
+    pt = point.point
+    fit_setup = storage_fits.setup_storage_fit(
+        paths=paths,
+        stage=stage,
+        model=model,
+        point=pt,
+        run=eff_run,
         dry_run=False,
     )
 
@@ -109,12 +124,7 @@ def run_syst_mc(
     nominal_priors = list(nominal_comps["prior"])
 
     tpl_uuids, uuid_base, uuid_co, uuid_ndbd = storage_fits.resolve_fit_template_uuids(
-        cfg=cfg,
-        model_key=point.model_key,
-        co_cut=point.co_cut,
-        ndbd_cutoff=point.ndbd_cutoff,
-        co_shift=point.co_shift,
-        ndbd_shift=point.ndbd_shift,
+        stage, model, pt
     )
 
     mctable, signal_df, _, _ = storage_fits.assemble_fit_components(
@@ -146,11 +156,11 @@ def run_syst_mc(
         study_dir=study_dir,
         point_id=point.point_id,
         co_shift=point.co_shift,
-        cfg=cfg,
+        spec=spec,
     )
 
     traces_dir = Path(study_dir) / "traces"
-    if save_traces:
+    if eff_run.save_trace:
         traces_dir.mkdir(parents=True, exist_ok=True)
 
     patch_pymc_parallel()
@@ -179,18 +189,18 @@ def run_syst_mc(
             model_i = m2.m2_model(comps_i, fik_i)
             with model_i:
                 trace = pm.sample(
-                    draws=draws,
-                    tune=tune,
-                    chains=chains,
-                    cores=1 if single_core else chains,
+                    draws=eff_run.draws,
+                    tune=eff_run.tune,
+                    chains=eff_run.chains,
+                    cores=1 if eff_run.single_core else eff_run.chains,
                     return_inferencedata=True,
-                    target_accept=target_accept,
+                    target_accept=eff_run.target_accept,
                     progressbar=False,
                     idata_kwargs={"log_likelihood": True},
                     random_seed=sample_seed,
                 )
 
-        if save_traces and hasattr(trace, "to_netcdf"):
+        if eff_run.save_trace and hasattr(trace, "to_netcdf"):
             trace_path = traces_dir / f"trace_mc_{point.point_id}_s{i:04d}.nc"
             trace.to_netcdf(str(trace_path))
 
@@ -285,7 +295,14 @@ def collect_syst_mc(
     rng = np.random.default_rng(42)
     combined_samples = sample_weighted_mixture(ndbd_samples, weights, n_draws=50000, rng=rng)
 
-    nom_post_raw = resolve_nominal_posterior(p, study.cfg, nominal_post)
+    nom_post_raw = resolve_nominal_posterior(
+        p,
+        study.cfg.paths,
+        study.cfg.stage,
+        study.cfg.get_model(p.model_key),
+        run=study.cfg.run,
+        nominal_post=nominal_post,
+    )
     if nom_post_raw is None:
         nom_post_raw = ndbd_samples[0]
 

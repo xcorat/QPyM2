@@ -7,9 +7,11 @@ from typing import Any, Dict, List, Optional, Tuple, Union
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
-from omegaconf import DictConfig
 
-from qpym2.cfg import config_builders
+from qpym2.cfg.layout import Layout
+from qpym2.cfg.model import Model
+from qpym2.cfg.run import Run
+from qpym2.cfg.staging import Staging
 from qpym2.fit.bias import apply_bias_correction
 from qpym2.fit.create_evtrees import create_evtrees
 from qpym2.fit.params import model_cfg
@@ -28,6 +30,7 @@ from qpym2.studies._common import (
     load_bias_popt,
     patch_pymc_parallel,
     resolve_nominal_posterior,
+    resolve_task_run,
     write_task_csv_atomic,
     write_task_h5_atomic,
 )
@@ -86,8 +89,11 @@ def check_syst_lss(
 
 def run_syst_lss(
     point: Any,
-    cfg: DictConfig,
+    paths: Layout,
+    stage: Staging,
+    model: Model,
     study_dir: Union[str, Path],
+    run: Optional[Run] = None,
     category: str = "lss_sscl",
     datasets: Optional[List[int]] = None,
     dq_mode: str = "pm1",
@@ -96,16 +102,17 @@ def run_syst_lss(
     lss_params: Optional[Dict[str, Any]] = None,
     evdata: Optional[Dict[str, Any]] = None,
     seed: int = 42,
-    chains: int = 2,
-    draws: int = 2500,
-    tune: int = 500,
-    target_accept: float = 0.9,
-    single_core: bool = True,
+    chains: Optional[int] = None,
+    draws: Optional[int] = None,
+    tune: Optional[int] = None,
+    target_accept: Optional[float] = None,
+    single_core: Optional[bool] = None,
     bias_calibration: Optional[Union[str, Path, Dict[str, Any]]] = None,
     fit_fn: Optional[Any] = None,
-    save_traces: bool = False,
+    save_traces: Optional[bool] = None,
     force: bool = False,
     verbose: bool = True,
+    spec: Optional[Dict[str, Any]] = None,
 ) -> Tuple[Path, Path]:
     """Execute Lineshape Systematic (LSS: SSCL or dQ) fits for this study point."""
     cat_norm = "lss_dq" if category in ("dq", "lss_dq") else "lss_sscl"
@@ -130,24 +137,31 @@ def run_syst_lss(
                 )
             return task_csv, task_h5
 
-    coords, hm, param_dir, input_dir = storage_fits.resolve_storage_coords(
-        cfg, model_key=point.model_key
-    )
-    comp_cfg_raw = [dict(c) for c in config_builders.get_comp_cfg(cfg, model_key=point.model_key)]
-
-    fit_setup = storage_fits.setup_storage_fit(
-        cfg=cfg,
-        model_key=point.model_key,
-        co_cut=point.co_cut,
-        ndbd_cutoff=point.ndbd_cutoff,
-        co_shift=point.co_shift,
-        ndbd_shift=point.ndbd_shift,
-        blinded=point.blinded,
-        prior_width="5sig",
+    eff_run = resolve_task_run(
+        run=run,
+        default_chains=2,
+        default_draws=2500,
+        default_tune=500,
+        default_single_core=True,
         chains=chains,
         draws=draws,
         tune=tune,
         target_accept=target_accept,
+        single_core=single_core,
+        save_trace=save_traces,
+    )
+
+    _, input_dir = storage_fits.resolve_storage_dirs(paths.require("fit_data"), model)
+    hm = model.h2uv
+    comp_cfg_raw = model.component_dicts()
+    pt = point.point
+
+    fit_setup = storage_fits.setup_storage_fit(
+        paths=paths,
+        stage=stage,
+        model=model,
+        point=pt,
+        run=eff_run,
         dry_run=False,
     )
 
@@ -155,21 +169,25 @@ def run_syst_lss(
     nominal_comps = fit_setup["fit_comps"]
     nominal_priors = list(nominal_comps["prior"])
 
+    resolved_lss_path = (
+        lss_data_path
+        or ((spec.get("syst") or {}).get("lss_data_path") if isinstance(spec, dict) else None)
+        or (str(paths.lss_data) if paths.lss_data is not None else None)
+    )
     if lss_params is None:
-        resolved_lss_path = lss_data_path
-        if not resolved_lss_path and hasattr(cfg, "syst"):
-            resolved_lss_path = getattr(cfg.syst, "lss_data_path", None)
-        lss_params = load_lss_params(cfg, n_ds=len(_ds_list), lss_data_path=resolved_lss_path)
+        lss_params = load_lss_params(
+            None, n_ds=len(_ds_list), lss_data_path=resolved_lss_path
+        )
 
     ds_start = _ds_list[0]
+    jags_fpath = str(paths.require("jags"))
 
     if evdata is None:
-        jags_fpath = config_builders.get_jags_path(cfg)
-        input_cfg = config_builders.build_input_config(cfg, model_key=point.model_key)
+        input_cfg = {"outpath": str(paths.staging), "treename": stage.tree}
         mcfit_table, _ = bkg_model.read_jagsh5(jags_fpath)
         comp_fnames = dict(zip(mcfit_table.index, mcfit_table.fname))
         comp_fnames["ndbd"] = "ndbd.root"
-        evtrees = create_evtrees(input_cfg, comp_fnames)
+        evtrees = create_evtrees(input_cfg, comp_fnames, treename=stage.tree)
 
         _NP_COLS = ["u0", "v0", "ch1", "ch2", "ds"]
         evdata = {}
@@ -187,23 +205,17 @@ def run_syst_lss(
         ndbd_cutoff=point.ndbd_cutoff,
         co_shift=point.co_shift,
         ndbd_shift=point.ndbd_shift,
-        co_cuts_dict=dict(getattr(cfg.cuts, "co_cuts", {})) if hasattr(cfg, "cuts") else None,
-        ndbd_cuts_dict=dict(getattr(cfg.cuts, "ndbd_cutoff", {})) if hasattr(cfg, "cuts") else None,
+        co_cuts_dict=model.co_cuts or None,
+        ndbd_cuts_dict=model.ndbd_cutoffs or None,
     )
     cuts = mcfg.get("cuts", {})
     cuts_mc = [f for f in [cuts.get("common"), cuts.get("mc_only")] if f]
     cuts_ndbd = [f for f in [cuts.get("common"), cuts.get("ndbd_only")] if f]
 
     tpl_uuids, uuid_base, uuid_co, uuid_ndbd = storage_fits.resolve_fit_template_uuids(
-        cfg=cfg,
-        model_key=point.model_key,
-        co_cut=point.co_cut,
-        ndbd_cutoff=point.ndbd_cutoff,
-        co_shift=point.co_shift,
-        ndbd_shift=point.ndbd_shift,
+        stage, model, pt
     )
 
-    jags_fpath = config_builders.get_jags_path(cfg)
     mctable, _, _, _ = storage_fits.assemble_fit_components(
         input_dir=input_dir,
         jags_fpath=jags_fpath,
@@ -219,11 +231,11 @@ def run_syst_lss(
         study_dir=study_dir,
         point_id=point.point_id,
         co_shift=point.co_shift,
-        cfg=cfg,
+        spec=spec,
     )
 
     traces_dir = Path(study_dir) / "traces"
-    if save_traces:
+    if eff_run.save_trace:
         traces_dir.mkdir(parents=True, exist_ok=True)
 
     patch_pymc_parallel()
@@ -253,7 +265,9 @@ def run_syst_lss(
             jobs.append((ds, "dqres_1l", {"q_pars_mean": q_mean, "q_pars_sample": q_1l}))
     else:
         n_dq = n_samples or 100
-        dq_random_samples = sample_dq_random(cfg, n_samples=n_dq, seed=seed)
+        dq_random_samples = sample_dq_random(
+            None, n_samples=n_dq, seed=seed, lss_data_path=resolved_lss_path
+        )
         for si in range(n_dq):
             sname = f"dq_r{si:04d}"
             qps = dq_random_samples[si]
@@ -312,11 +326,11 @@ def run_syst_lss(
                 hm=hm,
                 comp_cfg=comp_cfg_raw,
                 nominal_priors=nominal_priors,
-                chains=chains,
-                draws=draws,
+                chains=eff_run.chains,
+                draws=eff_run.draws,
             )
 
-        if save_traces and hasattr(trace, "to_netcdf"):
+        if eff_run.save_trace and hasattr(trace, "to_netcdf"):
             trace_path = traces_dir / f"trace_{cat_norm}_{variant}_ds{ds}_{point.point_id}.nc"
             trace.to_netcdf(str(trace_path))
 
@@ -391,7 +405,14 @@ def collect_syst_lss(
     verbose: bool = True,
 ) -> Optional[Dict[str, Any]]:
     """Process and collect LSS (SSCL or dQ) systematic results for a single StudyPoint."""
-    nom_post_raw = resolve_nominal_posterior(p, study.cfg, nominal_post)
+    nom_post_raw = resolve_nominal_posterior(
+        p,
+        study.cfg.paths,
+        study.cfg.stage,
+        study.cfg.get_model(p.model_key),
+        run=study.cfg.run,
+        nominal_post=nominal_post,
+    )
 
     popt = load_bias_popt(calib_dict, study.study_dir, point_id=p.point_id, co_shift=p.co_shift)
 

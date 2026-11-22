@@ -4,18 +4,54 @@ Pure unit tests for qpym2.studies module (config, points, assembly, study).
 Does not require external NERSC datasets, live ROOT data, or PyROOT.
 """
 
+from pathlib import Path
 import pytest
-from omegaconf import OmegaConf
 
+from qpym2.cfg.layout import Layout
+from qpym2.cfg.load import Config
+from qpym2.cfg.model import Model
+from qpym2.cfg.run import Run
+from qpym2.cfg.staging import Staging
 from qpym2.studies.config import (
     HydraConfigManager,
     resolve_study_dir,
     find_study_config_file,
+    load_study,
     load_study_config,
 )
 from qpym2.studies.point import StudyPoint
 from qpym2.studies.assembly import expand_study_points
 from qpym2.studies.study import Study
+
+
+def _make_cfg(tmp_path: Path) -> Config:
+    paths = Layout(
+        data_root=tmp_path,
+        cuore_data_root=tmp_path / "cuore",
+        staging=tmp_path / "staging",
+        fit=tmp_path / "fit",
+        fit_data=tmp_path / "fit_data",
+        plots=tmp_path / "plots",
+        bm_dir=tmp_path / "bm",
+        bkg_mc=tmp_path / "bkg",
+        ndbd_mc=tmp_path / "ndbd",
+        jags=tmp_path / "dummy_jags.h5",
+    )
+    model = Model(
+        key="tech_note_200",
+        name="hmu_tech_note",
+        roi=(2400.0, 2570.0),
+        threshold=200.0,
+        bin_size=2.5,
+        components=({"name": "co60", "filter_regex": "co60"},),
+    )
+    return Config(
+        paths=paths,
+        stage=Staging(),
+        model=model,
+        run=Run(),
+        models={"tech_note_200": model},
+    )
 
 
 def test_resolve_study_dir(tmp_path):
@@ -93,8 +129,13 @@ sweep:
     # Verify base config was loaded and retained
     assert cfg.infrastructure.data_root is not None
     assert cfg.staging.version is not None
+
+    typed_cfg, spec, study_resolved = load_study(study_dir)
+    assert study_resolved == study_dir.resolve()
+    assert typed_cfg.model.key == "tech_note_200"
+    assert spec["study"]["name"] == "shift_study"
     assert cfg.run.sampler.chains == 8
-    assert selected_profiles == ["nominal"]
+    assert selected_profiles == ["nominal", "nominal"]
 
 
 def test_study_config_auxiliary_yaml_overrides(tmp_path):
@@ -176,7 +217,7 @@ def test_expand_study_points_cartesian():
     assert combos == expected
 
 
-def test_study_point_check_inputs(monkeypatch):
+def test_study_point_check_inputs(tmp_path, monkeypatch):
     """Verify StudyPoint.check_inputs calculates readiness metrics properly."""
     point = StudyPoint(
         point_id="p0_shift0.8",
@@ -199,8 +240,8 @@ def test_study_point_check_inputs(monkeypatch):
         lambda **kwargs: mock_manifest,
     )
 
-    dummy_cfg = OmegaConf.create({})
-    report = point.check_inputs(dummy_cfg)
+    cfg = _make_cfg(tmp_path)
+    report = point.check_inputs(cfg.paths, cfg.stage, cfg.model)
 
     assert report["point_id"] == "p0_shift0.8"
     assert report["total_templates"] == 2
@@ -244,12 +285,12 @@ def test_study_orchestrator(tmp_path, monkeypatch):
 
     monkeypatch.setattr(
         "qpym2.studies.point.create_storage_inputs_for_point",
-        lambda **kwargs: mock_manifests[kwargs["co_shift"]],
+        lambda **kwargs: mock_manifests[kwargs["point"].co_shift],
     )
 
     study = Study(
         name="test_orchestrator",
-        cfg=OmegaConf.create({}),
+        cfg=_make_cfg(tmp_path),
         points=points,
         study_dir=study_dir,
         description="Test orchestrator unit test",
@@ -299,21 +340,33 @@ def test_study_check_fits_and_collect_results(tmp_path, monkeypatch):
     comps = pd.DataFrame({"integral": [100.0, 5.0]}, index=["co60", "ndbd"])
     write_fit(prefix_p0, table=comps, trace=None, data=None, metadata={"output_uuid": "out00000000"})
 
-    # Monkeypatch get_fit_hash on points
+    # Monkeypatch get_fit_spec on points
     monkeypatch.setattr(
         p0,
-        "get_fit_hash",
-        lambda *args, **kwargs: ({}, "out00000000", prefix_p0, study_dir),
+        "get_fit_spec",
+        lambda *args, **kwargs: {
+            "output_uuid": "out00000000",
+            "fit_prefix": str(prefix_p0),
+            "h5_path": str(prefix_p0.with_suffix(".h5")),
+            "nc_path": str(prefix_p0.with_suffix(".nc")),
+            "output_dir": str(study_dir),
+        },
     )
     monkeypatch.setattr(
         p1,
-        "get_fit_hash",
-        lambda *args, **kwargs: ({}, "out11111111", prefix_p1, study_dir),
+        "get_fit_spec",
+        lambda *args, **kwargs: {
+            "output_uuid": "out11111111",
+            "fit_prefix": str(prefix_p1),
+            "h5_path": str(prefix_p1.with_suffix(".h5")),
+            "nc_path": str(prefix_p1.with_suffix(".nc")),
+            "output_dir": str(study_dir),
+        },
     )
 
     study = Study(
         name="test_fits",
-        cfg=OmegaConf.create({}),
+        cfg=_make_cfg(tmp_path),
         points=[p0, p1],
         study_dir=study_dir,
     )

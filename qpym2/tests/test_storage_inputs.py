@@ -22,7 +22,7 @@ from qpym2.storage.points import parameter_uuid, resolve_parameter_uuids
 from qpym2.storage.schema import build_template_hash_dict
 from qpym2.storage.backend import read_template, read_observed_data
 from qpym2.utils.hists import HistType
-from qpym2.cfg.hydra_adapter import HydraConfigManager
+from qpym2.cfg import Point, load
 
 
 class DummyHM:
@@ -216,15 +216,19 @@ def test_generate_observed_data_roundtrip_and_cache(tmp_path):
 
 def test_create_storage_inputs_dry_run():
     """Verify dry_run previews paths and UUIDs using real config."""
-    cfg = HydraConfigManager.get_config(environment='local', analysis='base')
-
-    manifest = create_storage_inputs_for_point(
-        cfg=cfg,
-        model_key='tech_note_200',
+    cfg = load(environment='local', analysis='base', model_key='tech_note_200')
+    pt = Point(
         co_cut='gamma10_v150',
         ndbd_cutoff='u1740',
         co_shift=0.8,
         blinded=False,
+    )
+
+    manifest = create_storage_inputs_for_point(
+        paths=cfg.paths,
+        stage=cfg.stage,
+        model=cfg.model,
+        point=pt,
         dry_run=True,
     )
 

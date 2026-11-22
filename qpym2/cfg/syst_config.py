@@ -1,9 +1,12 @@
-"""
-Systematics configuration for QPyM2.
+"""Systematics configuration for QPyM2.
 
 Provides LSS systematic sample definitions and path retrieval
 for systematic analysis outputs.
 """
+
+from pathlib import Path
+
+from qpym2.cfg.layout import Layout, resolve_data_path
 
 # ---------------------------------------------------------------------------
 # Default LSS parameters (fallback when not present in Hydra config)
@@ -12,15 +15,15 @@ for systematic analysis outputs.
 DEFAULT_LSS_DATASETS = range(3601, 3616, 1)
 
 DEFAULT_LSS_SYST_SAMPLES = {
-    'sscale_1r': {'type': 'sscl', 'spt': 1},
-    'dqres_1r': {'type': 'dq', 'ptn': '1r'},
-    'dqres_1l': {'type': 'dq', 'ptn': '1l'},
+    "sscale_1r": {"type": "sscl", "spt": 1},
+    "dqres_1r": {"type": "dq", "ptn": "1r"},
+    "dqres_1l": {"type": "dq", "ptn": "1l"},
 }
 
 # LSS file patterns (used with lss_data_path)
 # {ds} is replaced with dataset number, {lss_data_path} with the base path
-DEFAULT_LSS_SCALING_PATTERN = 'residual_and_width_vs_energy_ds{ds}.root'
-DEFAULT_LSS_PEAKSHAPE_PATTERN = 'PeakShape_ds*.root'
+DEFAULT_LSS_SCALING_PATTERN = "residual_and_width_vs_energy_ds{ds}.root"
+DEFAULT_LSS_PEAKSHAPE_PATTERN = "PeakShape_ds*.root"
 
 
 # ---------------------------------------------------------------------------
@@ -29,52 +32,34 @@ DEFAULT_LSS_PEAKSHAPE_PATTERN = 'PeakShape_ds*.root'
 
 
 def get_systematic_dir(cfg):
-    """Get systematic output directory from config.
-
-    Resolution order:
-    1. ``data_dir/syst_results`` if ``data_dir`` is set in output_paths
-    2. Explicit ``systematic_dir`` key in output_paths
-
-    Args:
-        cfg: Hydra configuration object.
-
-    Returns:
-        str: Path to systematic output directory.
-
-    Raises:
-        ValueError: If neither data_dir nor systematic_dir is configured.
-    """
+    """Get systematic output directory from config or ``Layout``."""
+    if isinstance(cfg, Layout):
+        if cfg.syst is not None:
+            return str(cfg.syst)
+        raise ValueError(
+            "No systematic results directory configured. "
+            "Set data_dir or systematic_dir in output_paths."
+        )
     from qpym2.cfg.config_builders import get_syst_dir
 
     return get_syst_dir(cfg)
 
 
 def get_lss_data_path(cfg):
-    """Get LSS data path from config.
+    """Get LSS data path from a ``Layout`` or Hydra ``DictConfig``."""
+    if isinstance(cfg, Layout):
+        return str(cfg.require("lss_data"))
 
-    Resolution order:
-    1. ``cfg.infrastructure.data_files.lss_data_path``
-    2. ``cfg.syst.lss_data_path`` (study-level override)
-
-    Args:
-        cfg: Hydra configuration object.
-
-    Returns:
-        str: Path to LSS ROOT data files.
-
-    Raises:
-        ValueError: If lss_data_path is not set or empty in config.
-    """
     path = None
     try:
         path = cfg.infrastructure.data_files.lss_data_path
-    except (AttributeError, Exception):
+    except Exception:
         pass
 
     if not path:
         try:
             path = cfg.syst.lss_data_path
-        except (AttributeError, Exception):
+        except Exception:
             pass
 
     if not path:
@@ -84,18 +69,17 @@ def get_lss_data_path(cfg):
             "or syst.lss_data_path in your study config."
         )
 
-    return str(path)
+    p = Path(str(path)).expanduser()
+    if p.is_absolute():
+        return str(p)
+    resolved = resolve_data_path(cfg, path)
+    return str(resolved) if resolved else str(path)
 
 
 def get_lss_file_patterns(cfg):
-    """Get LSS file patterns from config.
-
-    Args:
-        cfg: Hydra configuration object.
-
-    Returns:
-        tuple: (scaling_pattern, peakshape_pattern)
-    """
+    """Get LSS file patterns from config (or defaults for ``None`` / ``Layout``)."""
+    if cfg is None or isinstance(cfg, Layout):
+        return DEFAULT_LSS_SCALING_PATTERN, DEFAULT_LSS_PEAKSHAPE_PATTERN
     try:
         patterns = cfg.infrastructure.data_files.lss_file_patterns
         scaling = getattr(patterns, "scaling", DEFAULT_LSS_SCALING_PATTERN)
@@ -106,22 +90,13 @@ def get_lss_file_patterns(cfg):
 
 
 def build_lss_file_paths(lss_data_path, datasets, cfg=None):
-    """Build LSS file paths from base path and datasets.
-
-    Args:
-        lss_data_path: Base path to LSS ROOT files.
-        datasets: List/range of dataset numbers.
-        cfg: Optional Hydra config for custom patterns.
-
-    Returns:
-        tuple: (scaling_fnames, peakshape_glob)
-            - scaling_fnames: list of paths per dataset
-            - peakshape_glob: glob pattern for peakshape files
-    """
+    """Build LSS file paths from base path and datasets."""
     import os
 
     if not lss_data_path:
-        raise ValueError(f"lss_data_path must be a valid directory path, got {lss_data_path!r}.")
+        raise ValueError(
+            f"lss_data_path must be a valid directory path, got {lss_data_path!r}."
+        )
 
     if cfg is not None:
         scaling_pat, peakshape_pat = get_lss_file_patterns(cfg)
@@ -129,7 +104,7 @@ def build_lss_file_paths(lss_data_path, datasets, cfg=None):
         scaling_pat = DEFAULT_LSS_SCALING_PATTERN
         peakshape_pat = DEFAULT_LSS_PEAKSHAPE_PATTERN
 
-    scaling_fnames = [os.path.join(lss_data_path, scaling_pat.format(ds=ds)) for ds in datasets]
-    peakshape_glob = os.path.join(lss_data_path, peakshape_pat)
+    scaling_fnames = [os.path.join(str(lss_data_path), scaling_pat.format(ds=ds)) for ds in datasets]
+    peakshape_glob = os.path.join(str(lss_data_path), peakshape_pat)
 
     return scaling_fnames, peakshape_glob

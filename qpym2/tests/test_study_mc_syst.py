@@ -8,12 +8,47 @@ from pathlib import Path
 import h5py
 import numpy as np
 import pandas as pd
-from omegaconf import OmegaConf
 
+from qpym2.cfg.layout import Layout
+from qpym2.cfg.load import Config
+from qpym2.cfg.model import Model
+from qpym2.cfg.run import Run
+from qpym2.cfg.staging import Staging
 from qpym2.io.bkg_model import get_mcsyst_samples
 from qpym2.studies.point import StudyPoint
 from qpym2.studies.study import Study
 from qpym2.syst.io import load_syst_result
+
+
+def _make_cfg(tmp_path: Path) -> Config:
+    paths = Layout(
+        data_root=tmp_path,
+        cuore_data_root=tmp_path / "cuore",
+        staging=tmp_path / "staging",
+        fit=tmp_path / "fit",
+        fit_data=tmp_path / "fit_data",
+        plots=tmp_path / "plots",
+        bm_dir=tmp_path / "bm",
+        bkg_mc=tmp_path / "bkg",
+        ndbd_mc=tmp_path / "ndbd",
+        jags=tmp_path / "dummy_jags.h5",
+    )
+    model = Model(
+        key="tech_note_200",
+        name="hmu_tech_note",
+        roi=(2400.0, 2570.0),
+        threshold=200.0,
+        bin_size=2.5,
+        smooth=None,
+        components=({"name": "co60", "filter_regex": "co60"},),
+    )
+    return Config(
+        paths=paths,
+        stage=Staging(),
+        model=model,
+        run=Run(),
+        models={"tech_note_200": model},
+    )
 
 
 class MockPosteriorVar:
@@ -133,13 +168,6 @@ def test_study_point_run_syst_mc_with_mock(tmp_path, monkeypatch):
 
     monkeypatch.setattr("qpym2.storage.fits.setup_storage_fit", lambda **kwargs: mock_setup)
 
-    class MockHM:
-        smooth = None
-
-    monkeypatch.setattr(
-        "qpym2.storage.fits.resolve_storage_coords",
-        lambda *args, **kwargs: (None, MockHM(), None, None),
-    )
     monkeypatch.setattr(
         "qpym2.storage.fits.resolve_fit_template_uuids",
         lambda *args, **kwargs: ({}, "base_uuid", "co_uuid", "ndbd_uuid"),
@@ -167,18 +195,6 @@ def test_study_point_run_syst_mc_with_mock(tmp_path, monkeypatch):
         "qpym2.storage.fits.assemble_fit_components",
         lambda **kwargs: (mock_mctable, mock_signal, None, None),
     )
-    monkeypatch.setattr(
-        "qpym2.cfg.config_builders.get_comp_cfg",
-        lambda *args, **kwargs: [{"name": "co60", "filter_regex": "co60"}],
-    )
-    monkeypatch.setattr(
-        "qpym2.cfg.config_builders.get_jags_path",
-        lambda *args, **kwargs: "dummy_jags.h5",
-    )
-    monkeypatch.setattr(
-        "qpym2.cfg.config_builders.get_corrmat_path",
-        lambda *args, **kwargs: None,
-    )
 
     # Mock get_mcsyst_samples
     def mock_get_mcsyst(chain, corrmat_fpath, n, seed, stat_only):
@@ -191,9 +207,11 @@ def test_study_point_run_syst_mc_with_mock(tmp_path, monkeypatch):
         samples = np.abs(np.random.normal(loc=12.0, scale=2.0, size=200))
         return MockTrace(samples, logp_samples=np.random.normal(loc=-45.0, scale=0.5, size=50))
 
-    dummy_cfg = OmegaConf.create({})
+    cfg = _make_cfg(tmp_path)
     csv_path, h5_path = point.run_syst_mc(
-        cfg=dummy_cfg,
+        paths=cfg.paths,
+        stage=cfg.stage,
+        model=cfg.model,
         study_dir=study_dir,
         n_samples=3,
         seed=42,
@@ -299,9 +317,10 @@ def test_study_collect_syst_results(tmp_path):
 
     study = Study(
         name="test_bmmc_study",
-        cfg=OmegaConf.create({"syst": {"category": "bmmc"}}),
+        cfg=_make_cfg(tmp_path),
         points=[p0, p1],
         study_dir=study_dir,
+        spec={"syst": {"category": "bmmc"}},
     )
 
     out = study.collect_syst_results(
@@ -354,9 +373,10 @@ def test_study_check_and_print_syst_status(tmp_path):
 
     study = Study(
         name="test_status_study",
-        cfg=OmegaConf.create({"syst": {"category": "bmmc"}}),
+        cfg=_make_cfg(tmp_path),
         points=[p0, p1],
         study_dir=study_dir,
+        spec={"syst": {"category": "bmmc"}},
     )
 
     df_status = study.check_syst(n_samples=5)

@@ -1,20 +1,20 @@
 # QPyM2 — CUORE M2 Analysis Framework
 
 Framework for the CUORE Multiplicity-2 (M2) analysis: staging raw ROOT data,
-building histogram fit inputs, running PyMC Bayesian fits, and producing
-systematics, toy/sensitivity/bias studies, and plots.
+building identity-addressed HDF5 fit inputs, running PyMC Bayesian fits, and
+executing systematic, toy/sensitivity/bias studies and rate marginalisation.
 
 ## Overview
 
-The pipeline is driven by per-stage parameter grids (TSV files) whose rows are
-executed on NERSC Perlmutter via SLURM array jobs (or locally for testing):
+The v0.6 pipeline uses deterministic geometry- and UUID-encoded storage under
+`fit_data/` and declarative `study.yaml` workflows orchestrated by `run_study`:
 
 ```
-raw ROOT ─► staging ROOT ─► input.h5 ─► fit.nc/.h5 ─► systematics ─► toys/sens/bias ─► plots
+raw ROOT ─► staging/*.root ─► fit_data/<coords>/input/*.h5 ─► fit_data/<coords>/output/fit_<UUID>.h5/.nc ─► studies/<name>/...
 ```
 
-- Package: `qpym2/` (Python). Config: Hydra + OmegaConf. CLIs: `argparse`.
-- HPC: NERSC Perlmutter via `scripts/slurm/*.slurm` + `scripts/run_job.sh`.
+- Package: `qpym2/` (Python). Config: 4-tier Hydra + OmegaConf loaded via `qpym2.cfg.load()`. CLIs: `argparse`.
+- HPC: NERSC Perlmutter via `scripts/staging.slurm` + `scripts/submit_staging.sh`.
 
 ## Installation
 
@@ -60,38 +60,46 @@ copying example study configurations.
 ```bash
 source activate.sh
 
-# Generate a fit parameter grid
-python scripts/gen_params.py fit --environment m2v5-1 --analysis tech_note \
-    --chains 8 --draws 20000 --prior-width 2syst
+# 1. Preview staging plan locally (pass --execute to write staged ROOT files)
+python -m qpym2.run.run_create_staging -e local
 
-# Run one stage locally
-python -m qpym2.run.run_create_staging -e m2v5-1 -a tech_note
-python -m qpym2.run.run_create_input   -e m2v5-1 -a tech_note
-python -m qpym2.run.run_single_fit -e m2v5-1 -a tech_note \
-    --co-cut None --ndbd-cutoff None --co-shift 0.0 --chains 8 --draws 20000
+# 2. Preview / generate source templates and observed data for a fit point
+python -m qpym2.run.run_create_storage_inputs -e local -a base -m tech_note_200 \
+    --co-cut gamma10_v150 --ndbd-cutoff u1740 --co-shifts 0.0 0.8 1.0 1.2 --dry-run
 
-# Submit to SLURM
-bash scripts/submit.sh fit --chains 8 --draws 20000
+# 3. Preview / run a single Bayesian storage fit
+python -m qpym2.run.run_single_storage_fit -e local -a base -m tech_note_200 \
+    --co-shift 0.8 --dry-run
+
+# 4. Inspect and run a declarative study
+python -m qpym2.run.run_study --study-dir studies/example_co_shift --check-inputs
 ```
 
-See [`scripts/README.md`](scripts/README.md) for the full SLURM command
-reference.
+In Python, resolve configuration once at the entry point via `qpym2.cfg.load()`:
+
+```python
+from qpym2.cfg import load
+
+cfg = load(environment="local", model_key="tech_note_200")
+# cfg.paths (Layout), cfg.stage (Staging), cfg.model (Model), cfg.run (Run)
+```
+
+Submit staging jobs on NERSC Perlmutter with `bash scripts/submit_staging.sh`
+(see [`scripts/README.md`](scripts/README.md)).
 
 ## Testing
 
 ```bash
-pytest -m "not integration"   # pure tests (no data/ROOT required)
+pytest -m "not integration"   # pure tests (no external NERSC data required)
 pytest -m integration         # requires configured env + NERSC data
 ```
-
-Some tests are currently known-broken; see the testing section of
-[`AGENTS.md`](AGENTS.md).
 
 ## Documentation
 
 - [`AGENTS.md`](AGENTS.md) — architecture, commands, conventions, gotchas
-  (also nested in `qpym2/`, `config/`, `scripts/`, `notebooks/`).
+  (also nested in `qpym2/`, `config/`, `scripts/README.md`, `notebooks/`).
 - [`docs/setup.md`](docs/setup.md) — installation and environment validation.
-- [`docs/v0.6-storage-and-config-guide.md`](docs/v0.6-storage-and-config-guide.md) — v0.6 storage architecture, 4-tier config, and fit runners.
-- [`config/README.md`](config/README.md) — configuration layout.
-- [`scripts/README.md`](scripts/README.md) — parameter grids and job submission.
+- [`docs/v0.6-storage-and-config-guide.md`](docs/v0.6-storage-and-config-guide.md) — v0.6 storage architecture, 4-tier config, studies, and fit runners.
+- [`docs/v0.6-systematics-study-guide.md`](docs/v0.6-systematics-study-guide.md) — systematics methodology, `study.yaml` schemas, and rate marginalisation.
+- [`config/config_guide.md`](config/config_guide.md) & [`config/README.md`](config/README.md) — configuration tiers and typed API guide.
+- [`scripts/README.md`](scripts/README.md) — data-dir setup and staging job submission.

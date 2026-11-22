@@ -9,9 +9,8 @@ StudyPoint specifications.
 import itertools
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple, Union
-from omegaconf import OmegaConf
 
-from qpym2.studies.config import load_study_config
+from qpym2.studies.config import load_study
 from qpym2.studies.point import StudyPoint
 
 
@@ -173,21 +172,19 @@ def assemble_study(
     # Lazy import to avoid circular dependency
     from qpym2.studies.study import Study
 
-    cfg, study_dir = load_study_config(study_dir_or_name, overrides=overrides)
+    cfg, spec, study_dir = load_study(study_dir_or_name, overrides=overrides)
 
-    study_sec = cfg.get("study", {})
+    study_sec = spec.get("study") or {}
     study_name = str(study_sec.get("name", study_dir.name))
     description = str(study_sec.get("description", ""))
 
-    defaults_sec = cfg.get("defaults", {})
+    defaults_sec = spec.get("defaults") or {}
     default_model_key = str(
         defaults_sec.get("model_key") or defaults_sec.get("models") or "default"
     )
 
-    reference = (
-        OmegaConf.to_container(cfg.get("reference", {}), resolve=True) if "reference" in cfg else {}
-    )
-    sweep = OmegaConf.to_container(cfg.get("sweep", {}), resolve=True) if "sweep" in cfg else None
+    reference = spec.get("reference") or {}
+    sweep = spec.get("sweep") or None
 
     points = expand_study_points(
         reference=reference,
@@ -201,4 +198,5 @@ def assemble_study(
         points=points,
         study_dir=study_dir,
         description=description,
+        spec=spec,
     )

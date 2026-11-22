@@ -3,16 +3,21 @@
 import contextlib
 import json
 from pathlib import Path
-from typing import Any, Dict, Optional, Tuple, Union
+from typing import TYPE_CHECKING, Any, Dict, Optional, Tuple, Union
 
 import h5py
 import numpy as np
 import pandas as pd
-from omegaconf import DictConfig
 
 from qpym2.fit.bias import apply_bias_correction
 from qpym2.fit.results import _get_stats
 from qpym2.utils.mathy import get_mode
+
+if TYPE_CHECKING:
+    from qpym2.cfg.layout import Layout
+    from qpym2.cfg.model import Model
+    from qpym2.cfg.run import Run
+    from qpym2.cfg.staging import Staging
 
 
 def get_task_paths(
@@ -84,7 +89,7 @@ def load_bias_popt(
     point_id: Optional[str] = None,
     co_shift: Optional[float] = None,
     dedicated_bias_csv: Optional[Union[str, Path]] = None,
-    cfg: Optional[DictConfig] = None,
+    spec: Optional[Dict[str, Any]] = None,
 ) -> Optional[Tuple[float, float]]:
     """Resolve linear bias calibration coefficients (a, b) for a study point."""
     sdir = Path(study_dir)
@@ -120,12 +125,12 @@ def load_bias_popt(
             except Exception:
                 pass
 
-    # 3. Fallback to study configuration or local bias_calibration.json
-    if calib_dict is None and cfg is not None:
-        scfg = getattr(cfg, "syst", None)
-        cfg_calib = getattr(scfg, "bias_calibration", None) if scfg else None
+    # 3. Fallback to study specification or local bias_calibration.json
+    if calib_dict is None and spec is not None:
+        ssec = spec.get("syst") or {}
+        cfg_calib = ssec.get("bias_calibration") if isinstance(ssec, dict) else None
         if not cfg_calib:
-            cfg_calib = getattr(cfg, "bias_calibration", None)
+            cfg_calib = spec.get("bias_calibration")
         if isinstance(cfg_calib, dict):
             calib_dict = cfg_calib
         elif cfg_calib:
@@ -261,7 +266,10 @@ def write_task_h5_atomic(
 
 def resolve_nominal_posterior(
     point: Any,
-    cfg: DictConfig,
+    paths: "Layout",
+    stage: "Staging",
+    model: "Model",
+    run: Optional["Run"] = None,
     nominal_post: Optional[np.ndarray] = None,
 ) -> Optional[np.ndarray]:
     """Resolve nominal posterior array from override or cached fit .nc file."""
@@ -269,15 +277,49 @@ def resolve_nominal_posterior(
         return np.asarray(nominal_post, dtype=float).flatten()
 
     try:
-        fit_info = point.get_fit_hash(cfg)
-        fit_prefix = fit_info[2] if isinstance(fit_info, tuple) else fit_info.get("fit_prefix")
-        if fit_prefix is not None:
-            nc_path = Path(fit_prefix).with_suffix(".nc")
-            if nc_path.exists():
-                import arviz as az
+        fit_info = point.get_fit_spec(paths=paths, stage=stage, model=model, run=run)
+        nc_path = Path(fit_info["nc_path"])
+        if nc_path.exists():
+            import arviz as az
 
-                nom_trace = az.from_netcdf(str(nc_path))
-                return nom_trace.posterior["ndbd"].values.flatten()
+            nom_trace = az.from_netcdf(str(nc_path))
+            return nom_trace.posterior["ndbd"].values.flatten()
     except Exception:
         pass
     return None
+
+
+def resolve_task_run(
+    run: Optional["Run"] = None,
+    *,
+    default_chains: int = 2,
+    default_draws: int = 2500,
+    default_tune: int = 500,
+    default_target_accept: float = 0.9,
+    default_single_core: bool = True,
+    chains: Optional[int] = None,
+    draws: Optional[int] = None,
+    tune: Optional[int] = None,
+    target_accept: Optional[float] = None,
+    single_core: Optional[bool] = None,
+    save_trace: Optional[bool] = None,
+) -> "Run":
+    """Resolve effective ``Run`` config for a study task from base ``Run`` or task defaults."""
+    from qpym2.cfg.run import Run
+
+    base = run or Run(
+        chains=default_chains,
+        draws=default_draws,
+        tune=default_tune,
+        target_accept=default_target_accept,
+        single_core=default_single_core,
+        save_trace=False,
+    )
+    return base.with_overrides(
+        chains=chains,
+        draws=draws,
+        tune=tune,
+        target_accept=target_accept,
+        single_core=single_core,
+        save_trace=save_trace,
+    )

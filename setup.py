@@ -2,14 +2,14 @@ from setuptools import setup, find_packages
 
 setup(
     name='qpym2',
-    version='0.5.1',
+    version='0.6.1',
     description='CUORE M2 analysis',
     author='Sachi Wagaarachchi',
     author_email='sachi@berkeley.edu',
     packages=find_packages(),
     install_requires=[
         'numpy>=2.0',
-        'pandas', 
+        'pandas',
         'h5py',
         'netcdf4',
         'pymc>=5.25',

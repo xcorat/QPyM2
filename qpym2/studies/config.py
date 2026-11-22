@@ -7,12 +7,12 @@ merges study-level overrides using OmegaConf.
 """
 
 from pathlib import Path
-from typing import List, Optional, Tuple, Union
+from typing import Any, Dict, List, Optional, Tuple, Union
 import logging
 from omegaconf import DictConfig, OmegaConf
 
 from qpym2.cfg.hydra_adapter import HydraConfigManager, get_repo_root
-from qpym2.cfg.config_builders import get_fit_data_dir
+from qpym2.cfg.load import Config, from_cfg, load
 
 logger = logging.getLogger(__name__)
 
@@ -70,8 +70,7 @@ def resolve_study_dir(study_dir_or_name: Union[str, Path]) -> Path:
 
     # 5. fit_data_dir/studies/<name>
     try:
-        base_cfg = HydraConfigManager.get_config()
-        fit_data_root = Path(get_fit_data_dir(base_cfg))
+        fit_data_root = Path(load().paths.fit_data)
         cand_fit_studies = fit_data_root / "studies" / name
         if cand_fit_studies.is_dir():
             return cand_fit_studies.resolve()
@@ -189,3 +188,20 @@ def load_study_config(
     merged_cfg.study.study_dir = str(study_dir)
 
     return merged_cfg, study_dir
+
+
+def load_study(
+    study_dir_or_name: Any,
+    overrides: Optional[Any] = None,
+) -> Tuple[Config, Dict[str, Any], Path]:
+    """Load a study config as a typed ``Config``, resolved ``spec`` dict, and directory."""
+    raw_cfg, study_dir = load_study_config(study_dir_or_name, overrides=overrides)
+    spec = OmegaConf.to_container(raw_cfg, resolve=True)
+    if not isinstance(spec, dict):
+        spec = {}
+    defaults_sec = spec.get("defaults") or {}
+    default_model_key = str(
+        defaults_sec.get("model_key") or defaults_sec.get("models") or "default"
+    )
+    cfg = from_cfg(raw_cfg, model_key=default_model_key)
+    return cfg, spec, study_dir

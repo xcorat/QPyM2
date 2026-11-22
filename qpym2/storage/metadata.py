@@ -15,6 +15,35 @@ from qpym2.storage.hasher import canonical_json
 METADATA_JSON_KEY = "metadata_json"
 
 
+def write_metadata_attrs(h5f: h5py.File, metadata: Dict[str, Any]) -> None:
+    """Write metadata dictionary to an open HDF5 file's root attributes."""
+    for k, v in metadata.items():
+        if k != METADATA_JSON_KEY and isinstance(v, (str, int, float, bool)):
+            h5f.attrs[k] = v
+    h5f.attrs[METADATA_JSON_KEY] = canonical_json(metadata)
+
+
+def read_metadata_attrs(h5f: h5py.File) -> Dict[str, Any]:
+    """Read metadata dictionary from an open HDF5 file's root attributes."""
+    if METADATA_JSON_KEY in h5f.attrs:
+        raw_json = h5f.attrs[METADATA_JSON_KEY]
+        if hasattr(raw_json, "item"):
+            raw_json = raw_json.item()
+        if isinstance(raw_json, bytes):
+            raw_json = raw_json.decode("utf-8")
+        return json.loads(raw_json)
+
+    result: Dict[str, Any] = {}
+    for k, v in h5f.attrs.items():
+        if hasattr(v, "item"):
+            v = v.item()
+        if isinstance(v, bytes):
+            result[k] = v.decode("utf-8")
+        else:
+            result[k] = v
+    return result
+
+
 def write_hdf5_metadata(fpath: Union[str, Path], metadata: Dict[str, Any]) -> None:
     """
     Write metadata dictionary to HDF5 file-level attributes.
@@ -31,14 +60,7 @@ def write_hdf5_metadata(fpath: Union[str, Path], metadata: Dict[str, Any]) -> No
         raise FileNotFoundError(f"Cannot write metadata: file {p} does not exist")
 
     with h5py.File(p, "a") as h5f:
-        # Write canonical JSON representation
-        json_str = canonical_json(metadata)
-        h5f.attrs[METADATA_JSON_KEY] = json_str
-
-        # Also store top-level primitive attributes for convenient h5dump/h5ls inspection
-        for k, v in metadata.items():
-            if isinstance(v, (str, int, float, bool)):
-                h5f.attrs[k] = v
+        write_metadata_attrs(h5f, metadata)
 
 
 def read_hdf5_metadata(fpath: Union[str, Path]) -> Dict[str, Any]:
@@ -56,17 +78,4 @@ def read_hdf5_metadata(fpath: Union[str, Path]) -> Dict[str, Any]:
         raise FileNotFoundError(f"Cannot read metadata: file {p} does not exist")
 
     with h5py.File(p, "r") as h5f:
-        if METADATA_JSON_KEY in h5f.attrs:
-            raw_json = h5f.attrs[METADATA_JSON_KEY]
-            if isinstance(raw_json, bytes):
-                raw_json = raw_json.decode("utf-8")
-            return json.loads(raw_json)
-
-        # Fallback: read all available attributes
-        result = {}
-        for k, v in h5f.attrs.items():
-            if isinstance(v, bytes):
-                result[k] = v.decode("utf-8")
-            else:
-                result[k] = v
-        return result
+        return read_metadata_attrs(h5f)

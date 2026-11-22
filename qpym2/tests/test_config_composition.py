@@ -8,27 +8,32 @@ from qpym2.cfg.config_builders import (
     get_comp_cfg,
     get_artifact_store_dir,
     get_staging_dir,
+    get_staging_treename,
+    get_staging_version,
+    get_staged_filenames,
     get_fit_dir,
     get_model_storage_coords,
+    resolve_point_cuts,
+    resolve_prior_width,
     validate_staging_coverage,
     _get_model_key,
 )
 
 
 def test_default_config_composition():
+    from qpym2.cfg.load import from_cfg
+
     cfg = get_config()
-    assert cfg.models.tech_note_200.roi.esum_min == 2400
-    assert cfg.models.tech_note_200.roi.esum_max == 2570
+    resolved = from_cfg(cfg)
     assert cfg.models.tech_note_200.roi.threshold == 200
+    assert resolved.model.roi == (2400.0, 2570.0)
+    assert resolved.model.threshold == 200.0
     assert cfg.staging.staging_input_root == "cuore_data_root"
     assert cfg.qroot.output_tree_name == "uvtree"
     assert cfg.qroot.tree_name == "outTree"
-    model = cfg.models.tech_note_200
-    assert model.smoothing.enabled is True
-    assert model.smoothing.kernel == "k5b"
-    assert model.smoothing.iterations == 1
-    assert model.prior_width == "5sig"
-    assert model.mkchain_samples == 100
+    assert resolved.model.smooth == (1, "k5b")
+    assert resolved.model.prior_width == "5sig"
+    assert resolved.model.mkchain_samples == 100
     assert cfg.run.sampler.chains == 8
 
 
@@ -203,3 +208,45 @@ def test_model_storage_coords():
     assert coords["roi"] == (2400.0, 2570.0)
     assert coords["bin_size"] == 2.5
     assert coords["coord"] == "h2uv"
+
+
+def test_staging_config_getters_and_fallbacks():
+    cfg = get_config()
+    assert get_staging_treename(cfg) == "uvtree"
+    assert get_staging_version(cfg) == str(cfg.staging.version)
+    assert get_staged_filenames(cfg) == {
+        "ndbd": "ndbd.root",
+        "data": "data.root",
+        "data_blinded": "data_blinded.root",
+    }
+
+    minimal = OmegaConf.create({})
+    assert get_staging_treename(minimal) == "uvtree"
+    assert get_staging_version(minimal) == "v1"
+    assert get_staged_filenames(minimal) == {
+        "ndbd": "ndbd.root",
+        "data": "data.root",
+        "data_blinded": "data_blinded.root",
+    }
+
+
+def test_resolve_point_cuts():
+    cfg = get_config()
+    resolved = resolve_point_cuts(cfg, co_cut="gamma10_v150", ndbd_cutoff="u1740")
+    assert resolved == {
+        "co_cut": cfg.cuts.co_cuts.gamma10_v150,
+        "ndbd_cutoff": cfg.cuts.ndbd_cutoff.u1740,
+    }
+
+    assert resolve_point_cuts(cfg, co_cut="v>150", ndbd_cutoff="null") == {"co_cut": "v>150"}
+    assert resolve_point_cuts(cfg, co_cut="None", ndbd_cutoff=None) == {}
+
+
+def test_resolve_prior_width():
+    assert resolve_prior_width("5sig") == (5.0, False)
+    assert resolve_prior_width("10sig") == (10.0, False)
+    assert resolve_prior_width("syst") == (1.0, True)
+    assert resolve_prior_width("2syst") == (2.0, True)
+
+    with pytest.raises(ValueError, match="Unsupported prior_width"):
+        resolve_prior_width("3sig")

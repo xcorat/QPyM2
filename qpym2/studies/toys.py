@@ -6,8 +6,11 @@ from typing import Any, Dict, Optional, Union
 
 import numpy as np
 import pandas as pd
-from omegaconf import DictConfig
 
+from qpym2.cfg.layout import Layout
+from qpym2.cfg.model import Model
+from qpym2.cfg.run import Run
+from qpym2.cfg.staging import Staging
 from qpym2.fit.bias import get_bias_from_fitdf
 from qpym2.fit.results import _get_stats
 from qpym2.io.toys import _unflatten_columns
@@ -19,6 +22,7 @@ from qpym2.studies._common import (
     extract_logp_mode,
     get_task_paths,
     patch_pymc_parallel,
+    resolve_task_run,
     write_task_csv_atomic,
 )
 from qpym2.utils.hists import get_sum_hist, sample_hist
@@ -50,19 +54,22 @@ def check_sens_toys(point: Any, study_dir: Union[str, Path], n_toys: int = 200) 
 
 def run_bias_toys(
     point: Any,
-    cfg: DictConfig,
+    paths: Layout,
+    stage: Staging,
+    model: Model,
     study_dir: Union[str, Path],
+    run: Optional[Run] = None,
     n_toys: int = 200,
     bias_min: float = 5.0,
     bias_max: float = 200.0,
     seed: int = 42,
-    chains: int = 4,
-    draws: int = 2000,
-    tune: int = 500,
-    target_accept: float = 0.9,
-    single_core: bool = True,
-    prior_width: str = "5sig",
-    mkchain_samples: int = 100,
+    chains: Optional[int] = None,
+    draws: Optional[int] = None,
+    tune: Optional[int] = None,
+    target_accept: Optional[float] = None,
+    single_core: Optional[bool] = None,
+    prior_width: Optional[str] = None,
+    mkchain_samples: Optional[int] = None,
     fit_fn: Optional[Any] = None,
     force: bool = False,
     verbose: bool = True,
@@ -79,19 +86,27 @@ def run_bias_toys(
                 )
             return task_csv
 
-    fit_setup = storage_fits.setup_storage_fit(
-        cfg=cfg,
-        model_key=point.model_key,
-        co_cut=point.co_cut,
-        ndbd_cutoff=point.ndbd_cutoff,
-        co_shift=point.co_shift,
-        ndbd_shift=point.ndbd_shift,
-        prior_width=prior_width,
-        mkchain_samples=mkchain_samples,
+    eff_run = resolve_task_run(
+        run=run,
+        default_chains=4,
+        default_draws=2000,
+        default_tune=500,
+        default_single_core=True,
         chains=chains,
         draws=draws,
         tune=tune,
         target_accept=target_accept,
+        single_core=single_core,
+    )
+
+    fit_setup = storage_fits.setup_storage_fit(
+        paths=paths,
+        stage=stage,
+        model=model,
+        point=point.point,
+        run=eff_run,
+        prior_width=prior_width,
+        mkchain_samples=mkchain_samples,
         dry_run=False,
     )
 
@@ -125,15 +140,15 @@ def run_bias_toys(
             trace = fit_fn(data_i, fit_comps, xedges, yedges)
         else:
             fik = m2.make_fik(fit_comps, data_i, xedges, yedges)
-            model = m2.m2_model(fit_comps, fik)
-            with model:
+            pm_model = m2.m2_model(fit_comps, fik)
+            with pm_model:
                 trace = pm.sample(
-                    draws=draws,
-                    tune=tune,
-                    chains=chains,
-                    cores=1 if single_core else chains,
+                    draws=eff_run.draws,
+                    tune=eff_run.tune,
+                    chains=eff_run.chains,
+                    cores=1 if eff_run.single_core else eff_run.chains,
                     return_inferencedata=True,
-                    target_accept=target_accept,
+                    target_accept=eff_run.target_accept,
                     progressbar=False,
                     idata_kwargs={"log_likelihood": True},
                     random_seed=int(seed + point.task_id * 10000 + i + 1),
@@ -184,17 +199,20 @@ def run_bias_toys(
 
 def run_sens_toys(
     point: Any,
-    cfg: DictConfig,
+    paths: Layout,
+    stage: Staging,
+    model: Model,
     study_dir: Union[str, Path],
+    run: Optional[Run] = None,
     n_toys: int = 200,
     seed: int = 42,
-    chains: int = 4,
-    draws: int = 2000,
-    tune: int = 500,
-    target_accept: float = 0.9,
-    single_core: bool = True,
-    prior_width: str = "5sig",
-    mkchain_samples: int = 100,
+    chains: Optional[int] = None,
+    draws: Optional[int] = None,
+    tune: Optional[int] = None,
+    target_accept: Optional[float] = None,
+    single_core: Optional[bool] = None,
+    prior_width: Optional[str] = None,
+    mkchain_samples: Optional[int] = None,
     fit_fn: Optional[Any] = None,
     force: bool = False,
     verbose: bool = True,
@@ -211,19 +229,27 @@ def run_sens_toys(
                 )
             return task_csv
 
-    fit_setup = storage_fits.setup_storage_fit(
-        cfg=cfg,
-        model_key=point.model_key,
-        co_cut=point.co_cut,
-        ndbd_cutoff=point.ndbd_cutoff,
-        co_shift=point.co_shift,
-        ndbd_shift=point.ndbd_shift,
-        prior_width=prior_width,
-        mkchain_samples=mkchain_samples,
+    eff_run = resolve_task_run(
+        run=run,
+        default_chains=4,
+        default_draws=2000,
+        default_tune=500,
+        default_single_core=True,
         chains=chains,
         draws=draws,
         tune=tune,
         target_accept=target_accept,
+        single_core=single_core,
+    )
+
+    fit_setup = storage_fits.setup_storage_fit(
+        paths=paths,
+        stage=stage,
+        model=model,
+        point=point.point,
+        run=eff_run,
+        prior_width=prior_width,
+        mkchain_samples=mkchain_samples,
         dry_run=False,
     )
 
@@ -260,15 +286,15 @@ def run_sens_toys(
             trace = fit_fn(data_i, fit_comps, xedges, yedges)
         else:
             fik = m2.make_fik(fit_comps, data_i, xedges, yedges)
-            model = m2.m2_model(fit_comps, fik)
-            with model:
+            pm_model = m2.m2_model(fit_comps, fik)
+            with pm_model:
                 trace = pm.sample(
-                    draws=draws,
-                    tune=tune,
-                    chains=chains,
-                    cores=1 if single_core else chains,
+                    draws=eff_run.draws,
+                    tune=eff_run.tune,
+                    chains=eff_run.chains,
+                    cores=1 if eff_run.single_core else eff_run.chains,
                     return_inferencedata=True,
-                    target_accept=target_accept,
+                    target_accept=eff_run.target_accept,
                     progressbar=False,
                     idata_kwargs={"log_likelihood": True},
                     random_seed=toy_seed,
@@ -324,8 +350,8 @@ def collect_bias_results(
     verbose: bool = True,
 ) -> Dict[str, Any]:
     """Merge bias task CSVs into results.csv and compute calibration parameters via get_bias_from_fitdf."""
-    bcfg = getattr(study.cfg, "bias", None)
-    _xmin = xmin if xmin is not None else (float(getattr(bcfg, "xmin", 15.0)) if bcfg else 15.0)
+    bsec = study.section("bias") if hasattr(study, "section") else {}
+    _xmin = xmin if xmin is not None else float(bsec.get("xmin", 15.0))
 
     sqlite_path = study.study_dir / f"{study.name}.sqlite"
     merged_df = collect_study_results(study.study_dir, study.name)
@@ -421,8 +447,8 @@ def collect_sens_results(
             with open(cpath, "r", encoding="utf-8") as f:
                 calib_dict = json.load(f)
     else:
-        scfg = getattr(study.cfg, "sens", None)
-        cfg_calib = getattr(scfg, "bias_calibration", None) if scfg else None
+        ssec = study.section("sens") if hasattr(study, "section") else {}
+        cfg_calib = ssec.get("bias_calibration")
         if cfg_calib:
             cpath = Path(str(cfg_calib))
             if not cpath.is_absolute():

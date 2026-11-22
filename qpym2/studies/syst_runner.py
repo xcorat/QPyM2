@@ -10,11 +10,24 @@ from qpym2.storage.study import collect_study_results
 from qpym2.studies import syst_bm, syst_co_shift, syst_lss, syst_mc, syst_template
 
 
-def _resolve_category(cfg: Any) -> str:
-    """Normalize systematic category and optional subcommand from configuration."""
-    scfg = getattr(cfg, "syst", None)
-    category = str(getattr(scfg, "category", "bmmc")) if scfg else "bmmc"
-    subcmd = getattr(scfg, "subcommand", None) if scfg else None
+def _resolve_category(study_or_spec: Any) -> str:
+    """Normalize systematic category and optional subcommand from study spec or dict."""
+    if hasattr(study_or_spec, "section"):
+        ssec = study_or_spec.section("syst")
+    elif isinstance(study_or_spec, dict):
+        ssec = study_or_spec.get("syst") or {}
+    else:
+        scfg = getattr(study_or_spec, "syst", None)
+        ssec = (
+            {
+                "category": getattr(scfg, "category", "bmmc"),
+                "subcommand": getattr(scfg, "subcommand", None),
+            }
+            if scfg is not None
+            else {}
+        )
+    category = str(ssec.get("category", "bmmc"))
+    subcmd = ssec.get("subcommand")
     if category == "lss" and subcmd:
         category = f"lss_{subcmd}"
     return category
@@ -22,21 +35,17 @@ def _resolve_category(cfg: Any) -> str:
 
 def check_syst(study: Any, n_samples: Optional[int] = None) -> pd.DataFrame:
     """Check systematic task completion status across all study points."""
-    scfg = getattr(study.cfg, "syst", None)
-    category = _resolve_category(study.cfg)
+    ssec = study.section("syst")
+    category = _resolve_category(study)
 
     target_n = n_samples
-    if target_n is None and scfg and hasattr(scfg, "n_samples"):
-        target_n = int(scfg.n_samples)
+    if target_n is None and "n_samples" in ssec and ssec["n_samples"] is not None:
+        target_n = int(ssec["n_samples"])
     if target_n is None:
         target_n = 100
 
-    datasets = (
-        list(getattr(scfg, "datasets", []))
-        if scfg and hasattr(scfg, "datasets") and scfg.datasets
-        else None
-    )
-    dq_mode = str(getattr(scfg, "dq_mode", "pm1")) if scfg else "pm1"
+    datasets = list(ssec["datasets"]) if ssec.get("datasets") else None
+    dq_mode = str(ssec.get("dq_mode", "pm1"))
 
     records = []
     if category in ("co_shift", "co_marg", "co_marginalization"):
@@ -57,13 +66,13 @@ def check_syst(study: Any, n_samples: Optional[int] = None) -> pd.DataFrame:
         elif category in ("bmmc", "mc_stats", "bm_norm"):
             records.append(syst_mc.check_syst_mc(p, study.study_dir, n_samples=target_n))
         elif category == "bm_threshold":
-            _var = getattr(scfg, "variant", "Threshold250") if scfg else "Threshold250"
+            _var = str(ssec.get("variant", "Threshold250"))
             records.append(syst_bm.check_syst_bm_threshold(p, study.study_dir, variant=_var))
         elif category == "bm_binning":
-            _vars = getattr(scfg, "variants", None) if scfg else None
+            _vars = ssec.get("variants")
             records.append(syst_bm.check_syst_bm_binning(p, study.study_dir, variants=_vars))
         elif category in ("bin_size", "template_binning"):
-            _sizes = getattr(scfg, "bin_sizes", None) if scfg else None
+            _sizes = ssec.get("bin_sizes")
             records.append(
                 syst_template.check_syst_template_binning(p, study.study_dir, bin_sizes=_sizes)
             )
@@ -80,7 +89,7 @@ def print_syst_status(
     status_df = df if df is not None else check_syst(study, n_samples=n_samples)
     total_points = len(status_df)
     completed_points = sum(status_df["is_completed"]) if "is_completed" in status_df else 0
-    category = _resolve_category(study.cfg)
+    category = _resolve_category(study)
 
     print("\n" + "=" * 70)
     print(f"Systematic Study Tasks [{category}]: {study.name} ({total_points} total points)")
@@ -118,42 +127,45 @@ def run_syst(
     stat_only: Optional[bool] = None,
     bias_calibration: Optional[Union[str, Path, Dict[str, Any]]] = None,
     fit_fn: Optional[Any] = None,
-    save_traces: bool = False,
+    save_traces: Optional[bool] = None,
     force: bool = False,
     verbose: bool = True,
 ) -> Dict[str, Any]:
     """Execute systematic fits across all points in the study."""
-    scfg = getattr(study.cfg, "syst", None)
-
-    def _resolve(val, key, default):
-        if val is not None:
-            return val
-        if scfg and hasattr(scfg, key):
-            return getattr(scfg, key)
-        return default
-
-    category = _resolve_category(study.cfg)
-    _n_samples = int(_resolve(n_samples, "n_samples", 100))
-    _seed = int(_resolve(seed, "seed", 42))
-    _chains = int(_resolve(chains, "chains", 2))
-    _draws = int(_resolve(draws, "draws", 2500))
-    _tune = int(_resolve(tune, "tune", 500))
-    _target_accept = float(_resolve(target_accept, "target_accept", 0.9))
-    _stat_only = bool(_resolve(stat_only, "stat_only", False))
-    _bias_calib = _resolve(bias_calibration, "bias_calibration", None)
-    _datasets = list(_resolve(None, "datasets", [])) or None
-    _dq_mode = str(_resolve(None, "dq_mode", "pm1"))
+    ssec = study.section("syst")
+    category = _resolve_category(study)
 
     if category in ("co_shift", "co_marg", "co_marginalization"):
         return syst_co_shift.run_syst_co_shift(
             study,
-            chains=_chains,
-            draws=_draws,
-            tune=_tune,
-            target_accept=_target_accept,
+            chains=chains,
+            draws=draws,
+            tune=tune,
+            target_accept=target_accept,
             force=force,
             verbose=verbose,
         )
+
+    _n_samples = int(n_samples if n_samples is not None else ssec.get("n_samples", 100))
+    _seed = int(seed if seed is not None else ssec.get("seed", 42))
+    _stat_only = bool(stat_only if stat_only is not None else ssec.get("stat_only", False))
+    _bias_calib = (
+        bias_calibration if bias_calibration is not None else ssec.get("bias_calibration")
+    )
+    _datasets = list(ssec.get("datasets") or []) or None
+    _dq_mode = str(ssec.get("dq_mode", "pm1"))
+    eff_run = study.section_run(
+        "syst",
+        default_chains=2,
+        default_draws=2500,
+        default_tune=500,
+        default_single_core=True,
+        chains=chains,
+        draws=draws,
+        tune=tune,
+        target_accept=target_accept,
+        save_trace=save_traces,
+    )
 
     results = {}
     for p in study.points:
@@ -168,13 +180,13 @@ def run_syst(
                     dq_mode=_dq_mode,
                 )
             elif category == "bm_threshold":
-                _var = getattr(scfg, "variant", "Threshold250") if scfg else "Threshold250"
+                _var = str(ssec.get("variant", "Threshold250"))
                 st = syst_bm.check_syst_bm_threshold(p, study.study_dir, variant=_var)
             elif category == "bm_binning":
-                _vars = getattr(scfg, "variants", None) if scfg else None
+                _vars = ssec.get("variants")
                 st = syst_bm.check_syst_bm_binning(p, study.study_dir, variants=_vars)
             elif category in ("bin_size", "template_binning"):
-                _sizes = getattr(scfg, "bin_sizes", None) if scfg else None
+                _sizes = ssec.get("bin_sizes")
                 st = syst_template.check_syst_template_binning(p, study.study_dir, bin_sizes=_sizes)
             else:
                 st = syst_mc.check_syst_mc(p, study.study_dir, n_samples=_n_samples)
@@ -187,107 +199,109 @@ def run_syst(
                 results[p.point_id] = (Path(st["task_csv"]), Path(st["task_h5"]))
                 continue
 
+        point_model = study.cfg.get_model(p.model_key)
+
         if category in ("lss_sscl", "lss_dq"):
-            _lss_path = getattr(scfg, "lss_data_path", None) if scfg else None
+            _lss_path = ssec.get("lss_data_path")
             res = syst_lss.run_syst_lss(
                 p,
-                study.cfg,
+                paths=study.cfg.paths,
+                stage=study.cfg.stage,
+                model=point_model,
                 study_dir=study.study_dir,
+                run=eff_run,
                 category=category,
                 datasets=_datasets,
                 dq_mode=_dq_mode,
                 n_samples=_n_samples,
                 lss_data_path=_lss_path,
                 seed=_seed,
-                chains=_chains,
-                draws=_draws,
-                tune=_tune,
-                target_accept=_target_accept,
                 bias_calibration=_bias_calib,
                 fit_fn=fit_fn,
-                save_traces=save_traces,
+                save_traces=eff_run.save_trace,
                 force=force,
                 verbose=verbose,
+                spec=study.spec,
             )
         elif category == "bm_threshold":
-            _var = getattr(scfg, "variant", "Threshold250") if scfg else "Threshold250"
-            _mk_syst = getattr(scfg, "model_key_syst", "tech_note_250") if scfg else "tech_note_250"
-            _raw = getattr(scfg, "results_raw_path", None) if scfg else None
-            _dbias = getattr(scfg, "dedicated_bias_csv", None) if scfg else None
+            _var = str(ssec.get("variant", "Threshold250"))
+            _mk_syst = str(ssec.get("model_key_syst", "tech_note_250"))
+            _raw = ssec.get("results_raw_path")
+            _dbias = ssec.get("dedicated_bias_csv")
             res = syst_bm.run_syst_bm_threshold(
                 p,
-                study.cfg,
+                paths=study.cfg.paths,
+                stage=study.cfg.stage,
+                model=point_model,
+                model_syst=study.cfg.get_model(_mk_syst),
                 study_dir=study.study_dir,
+                run=eff_run,
                 variant=_var,
-                model_key_syst=_mk_syst,
                 results_raw_path=_raw,
                 seed=_seed,
-                chains=_chains,
-                draws=_draws,
-                tune=_tune,
-                target_accept=_target_accept,
                 bias_calibration=_bias_calib,
                 dedicated_bias_csv=_dbias,
                 fit_fn=fit_fn,
-                save_traces=save_traces,
+                save_traces=eff_run.save_trace,
                 force=force,
                 verbose=verbose,
+                spec=study.spec,
             )
         elif category == "bm_binning":
-            _vars = getattr(scfg, "variants", None) if scfg else None
-            _raw = getattr(scfg, "results_raw_path", None) if scfg else None
+            _vars = ssec.get("variants")
+            _raw = ssec.get("results_raw_path")
             res = syst_bm.run_syst_bm_binning(
                 p,
-                study.cfg,
+                paths=study.cfg.paths,
+                stage=study.cfg.stage,
+                model=point_model,
                 study_dir=study.study_dir,
+                run=eff_run,
                 variants=_vars,
                 results_raw_path=_raw,
                 seed=_seed,
-                chains=_chains,
-                draws=_draws,
-                tune=_tune,
-                target_accept=_target_accept,
                 bias_calibration=_bias_calib,
                 fit_fn=fit_fn,
-                save_traces=save_traces,
+                save_traces=eff_run.save_trace,
                 force=force,
                 verbose=verbose,
+                spec=study.spec,
             )
         elif category in ("bin_size", "template_binning"):
-            _sizes = getattr(scfg, "bin_sizes", None) if scfg else None
+            _sizes = ssec.get("bin_sizes")
             res = syst_template.run_syst_template_binning(
                 p,
-                study.cfg,
+                paths=study.cfg.paths,
+                stage=study.cfg.stage,
+                model=point_model,
                 study_dir=study.study_dir,
+                run=eff_run,
                 bin_sizes=_sizes,
                 seed=_seed,
-                chains=_chains,
-                draws=_draws,
-                tune=_tune,
-                target_accept=_target_accept,
                 bias_calibration=_bias_calib,
                 fit_fn=fit_fn,
-                save_traces=save_traces,
+                save_traces=eff_run.save_trace,
                 force=force,
                 verbose=verbose,
+                spec=study.spec,
             )
         else:
             res = syst_mc.run_syst_mc(
                 p,
-                study.cfg,
+                paths=study.cfg.paths,
+                stage=study.cfg.stage,
+                model=point_model,
                 study_dir=study.study_dir,
+                run=eff_run,
                 n_samples=_n_samples,
                 seed=_seed,
-                chains=_chains,
-                draws=_draws,
-                tune=_tune,
-                target_accept=_target_accept,
                 stat_only=_stat_only,
                 bias_calibration=_bias_calib,
                 fit_fn=fit_fn,
-                save_traces=save_traces,
+                save_traces=eff_run.save_trace,
                 force=force,
                 verbose=verbose,
+                spec=study.spec,
             )
         results[p.point_id] = res
 
@@ -301,8 +315,8 @@ def collect_syst_results(
     verbose: bool = True,
 ) -> Dict[str, Any]:
     """Merge systematic task CSVs, compute deltas against nominal, and record summary."""
-    scfg = getattr(study.cfg, "syst", None)
-    category = _resolve_category(study.cfg)
+    ssec = study.section("syst")
+    category = _resolve_category(study)
 
     if category in ("co_shift", "co_marg", "co_marginalization"):
         res = syst_co_shift.collect_syst_co_shift(
@@ -329,7 +343,7 @@ def collect_syst_results(
             with open(cpath, "r", encoding="utf-8") as f:
                 calib_dict = json.load(f)
     else:
-        cfg_calib = getattr(scfg, "bias_calibration", None) if scfg else None
+        cfg_calib = ssec.get("bias_calibration")
         if cfg_calib:
             cpath = Path(str(cfg_calib))
             if not cpath.is_absolute():
