@@ -8,6 +8,7 @@ from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
+import pytest
 
 from qpym2.storage.inputs import (
     InputContext,
@@ -20,7 +21,7 @@ from qpym2.storage.inputs import (
 )
 from qpym2.storage.points import parameter_uuid, resolve_parameter_uuids
 from qpym2.storage.schema import build_template_hash_dict
-from qpym2.storage.backend import read_template, read_observed_data
+from qpym2.storage.backend import read_template, read_observed_data, write_observed_data
 from qpym2.utils.hists import HistType
 from qpym2.cfg import Point, load
 
@@ -183,6 +184,55 @@ def test_generate_source_template_clamps_without_mutating_cache(tmp_path):
     assert negative.min() == -1.0
 
 
+def test_ndbd_cutoff_is_only_applied_to_signal_template(tmp_path):
+    input_dir = tmp_path / "input"
+    input_dir.mkdir()
+    hist = np.ones((2, 2))
+    edges = [np.array([0.0, 1.0, 2.0]), np.array([0.0, 1.0, 2.0])]
+    filters_seen = []
+
+    def mock_read_hist(fpath, hm, treename, defs, filters, rtype):
+        filters_seen.append(list(filters))
+        return hist, *edges
+
+    ctx = InputContext(
+        treename="uvtree",
+        hm=DummyHM(),
+        staging_id="v1",
+        input_dir=input_dir,
+        cuts={"co_cut": "v>150", "ndbd_cutoff": "u>1740"},
+        read_hist=mock_read_hist,
+    )
+    bg = generate_source_template(
+        SourceSpec("TeO2_60Co", tmp_path / "co.root"), ctx
+    )
+    signal = generate_source_template(
+        SourceSpec("ndbd", tmp_path / "ndbd.root"), ctx
+    )
+
+    assert filters_seen[0][-1] == "v>150"
+    assert "u>1740" not in filters_seen[0]
+    assert filters_seen[1][-2:] == ["v>150", "u>1740"]
+    assert read_template(bg["path"])[2]["cuts"] == {"co_cut": "v>150"}
+    assert read_template(signal["path"])[2]["cuts"] == {
+        "co_cut": "v>150",
+        "ndbd_cutoff": "u>1740",
+    }
+    alternate = replace(
+        ctx,
+        cuts={"co_cut": "v>150", "ndbd_cutoff": "u>1775"},
+        dry_run=True,
+    )
+    bg_alternate = generate_source_template(
+        SourceSpec("TeO2_60Co", tmp_path / "co.root"), alternate
+    )
+    signal_alternate = generate_source_template(
+        SourceSpec("ndbd", tmp_path / "ndbd.root"), alternate
+    )
+    assert bg_alternate["uuid"] == bg["uuid"]
+    assert signal_alternate["uuid"] != signal["uuid"]
+
+
 def test_generate_observed_data_roundtrip_and_cache(tmp_path):
     """Test generating and caching observed data."""
     input_dir = tmp_path / "input"
@@ -214,6 +264,52 @@ def test_generate_observed_data_roundtrip_and_cache(tmp_path):
     assert not meta['blinded']
 
 
+def test_observed_data_with_wrong_cut_metadata_requires_overwrite(tmp_path):
+    input_dir = tmp_path / "input"
+    input_dir.mkdir()
+    data_path = input_dir / "data.h5"
+    write_observed_data(
+        data_path,
+        np.array([[1700.0, 50.0]]),
+        metadata={
+            "staging_id": "v1",
+            "blinded": False,
+            "cuts": {"co_cut": "v>150", "ndbd_cutoff": "u>1740"},
+        },
+    )
+
+    filters_seen = []
+
+    def mock_read_evlist(fpath, treename, defs, filters, rtype):
+        filters_seen.append(list(filters))
+        return np.array([[1700.0, 50.0]])
+
+    ctx = InputContext(
+        treename="uvtree",
+        hm=DummyHM(),
+        staging_id="v1",
+        input_dir=input_dir,
+        cuts={"co_cut": "v>150", "ndbd_cutoff": "u>1740"},
+        read_evlist=mock_read_evlist,
+    )
+    preview = generate_observed_data(
+        replace(ctx, dry_run=True), tmp_path / "data.root"
+    )
+    assert not preview["cached"]
+    assert preview["stale"]
+
+    with pytest.raises(ValueError, match="overwrite=True"):
+        generate_observed_data(ctx, tmp_path / "data.root")
+
+    rebuilt = generate_observed_data(
+        replace(ctx, overwrite=True), tmp_path / "data.root"
+    )
+    assert rebuilt["written"]
+    assert filters_seen[0][-1] == "v>150"
+    assert "u>1740" not in filters_seen[0]
+    assert read_observed_data(data_path)[2]["cuts"] == {"co_cut": "v>150"}
+
+
 def test_create_storage_inputs_dry_run():
     """Verify dry_run previews paths and UUIDs using real config."""
     cfg = load(environment='local', analysis='base', model_key='tech_note_200')
@@ -241,11 +337,11 @@ def test_create_storage_inputs_dry_run():
     assert manifest['data']['path'].endswith('data.h5')
     assert not any(t['written'] for t in manifest['templates'].values())
 
-    # Shifted Co-60 sources get their own UUID; invariant sources share one
+    # NDBD has a signal-only cutoff and therefore its own input UUID.
     uuids = {name: info['uuid'] for name, info in manifest['templates'].items()}
     co_uuids = {u for name, u in uuids.items() if '60Co' in name}
-    other_uuids = {u for name, u in uuids.items() if '60Co' not in name}
+    other_uuids = {u for name, u in uuids.items() if '60Co' not in name and name != 'ndbd'}
     assert len(co_uuids) == 1
     assert len(other_uuids) == 1
     assert co_uuids != other_uuids
-    assert uuids['ndbd'] in other_uuids
+    assert uuids['ndbd'] not in other_uuids

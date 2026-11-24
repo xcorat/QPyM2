@@ -132,10 +132,10 @@ def test_golden_fit_uuid_and_prefix():
         run=cfg.run,
         dry_run=True,
     )
-    assert fit_res["output_uuid"] == "b164fca99496"
+    assert fit_res["output_uuid"] == "df0b3c064a09"
     assert (
         str(fit_res["fit_prefix"])
-        == "/data/cuore/Analysis/MC/fit_data/roi_2400_2570/thr200/h2uv_b2.5/output/fit_b164fca99496"
+        == "/data/cuore/Analysis/MC/fit_data/roi_2400_2570/thr200/h2uv_b2.5/output/fit_df0b3c064a09"
     )
 
 

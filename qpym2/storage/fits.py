@@ -30,8 +30,10 @@ from qpym2.storage.paths import (
 from qpym2.storage.points import (
     NDBDNAME,
     is_co_source,
+    parameter_uuid,
     resolve_parameter_uuids,
     resolve_storage_dirs,
+    shift_transforms,
 )
 from qpym2.storage.schema import build_fit_hash_dict
 from qpym2.utils.logging import debug
@@ -46,12 +48,18 @@ def resolve_fit_template_uuids(
     Resolve parameter-set UUIDs (base, co_shift, ndbd_shift) and map
     analysis likelihood components to their parameter-set UUID.
     """
-    common_cuts = point.resolve_cuts(model)
+    signal_cuts = point.resolve_cuts(model)
+    common_cuts = dict(signal_cuts)
+    common_cuts.pop("ndbd_cutoff", None)
     uuids = resolve_parameter_uuids(
         stage.version,
         common_cuts,
         co_shift=point.co_shift,
-        ndbd_shift=point.ndbd_shift,
+    )
+    uuid_ndbd = parameter_uuid(
+        stage.version,
+        signal_cuts,
+        shift_transforms(point.ndbd_shift),
     )
 
     comp_cfg = model.component_dicts(require=True)
@@ -64,9 +72,9 @@ def resolve_fit_template_uuids(
         else:
             component_uuid_map[cname] = uuids.base
 
-    component_uuid_map[NDBDNAME] = uuids.ndbd
+    component_uuid_map[NDBDNAME] = uuid_ndbd
 
-    return component_uuid_map, uuids.base, uuids.co, uuids.ndbd
+    return component_uuid_map, uuids.base, uuids.co, uuid_ndbd
 
 
 def _check_edges(

@@ -99,6 +99,28 @@ def test_parameter_set_uuid_referencing(storage_ctx):
     assert tpl_uuids_8["ndbd"] == ndbd_8
 
 
+def test_ndbd_cutoff_only_changes_signal_template_uuid(storage_ctx):
+    stage = storage_ctx["stage"]
+    model = storage_ctx["model"]
+    without_cutoff = resolve_fit_template_uuids(
+        stage, model, Point(co_cut="gamma10_v150", co_shift=0.8)
+    )
+    with_cutoff = resolve_fit_template_uuids(
+        stage,
+        model,
+        Point(co_cut="gamma10_v150", ndbd_cutoff="u1740", co_shift=0.8),
+    )
+
+    no_cut_templates, no_cut_base, no_cut_co, no_cut_signal = without_cutoff
+    cut_templates, cut_base, cut_co, cut_signal = with_cutoff
+    assert cut_base == no_cut_base
+    assert cut_co == no_cut_co
+    assert cut_signal != no_cut_signal
+    assert cut_templates["u238"] == no_cut_templates["u238"]
+    assert cut_templates["co60"] == no_cut_templates["co60"]
+    assert cut_templates["ndbd"] == cut_signal
+
+
 def test_build_fit_hash_determinism():
     """Test output UUID determinism and dependency invalidation."""
     templates = {
@@ -403,4 +425,5 @@ def test_setup_storage_fit_forwards_model_name_and_no_double_assemble(storage_ct
     assert assemble_calls == []
     assert len(setup_fit_calls) == 1
     assert setup_fit_calls[0]["model_name"] == "m2_binned"
+    assert setup_fit_calls[0]["smooth"] == storage_ctx["model"].h2uv.smooth
     assert res["pymc_model"] == "mock_model"

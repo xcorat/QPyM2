@@ -22,7 +22,7 @@ applied here are only the histogram-model acceptance and the parameter-point
 selections (``co_cut``, ``ndbd_cutoff``).
 """
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple, Union
 
@@ -42,6 +42,7 @@ from qpym2.fit.transforms import (
 from qpym2.io import staging
 from qpym2.storage.backend import (
     data_exists,
+    read_observed_data,
     template_exists,
     write_observed_data,
     write_template,
@@ -148,12 +149,9 @@ class InputContext:
     hist_cache: Optional[Dict[Any, Any]] = None
     read_hist: Callable = staging.read_hist
     read_evlist: Callable = staging.read_evlist
-    filters: Optional[List[str]] = field(default=None)
 
     def __post_init__(self) -> None:
         self.input_dir = Path(self.input_dir)
-        if self.filters is None:
-            self.filters = build_cut_filters(self.hm, self.cuts)
 
 
 def generate_source_template(spec: SourceSpec, ctx: InputContext) -> Dict[str, Any]:
@@ -167,7 +165,11 @@ def generate_source_template(spec: SourceSpec, ctx: InputContext) -> Dict[str, A
     Returns:
         Dictionary with 'path', 'uuid', 'cached', and 'written'.
     """
-    tpl_params = template_params(ctx.staging_id, ctx.cuts, spec.transforms)
+    cuts = dict(ctx.cuts)
+    if spec.name != NDBDNAME:
+        cuts.pop("ndbd_cutoff", None)
+    filters = build_cut_filters(ctx.hm, cuts)
+    tpl_params = template_params(ctx.staging_id, cuts, spec.transforms)
     input_uuid = compute_input_uuid(tpl_params)
     target_path = get_template_path(ctx.input_dir, spec.name, input_uuid)
     result = {"path": str(target_path), "uuid": input_uuid, "cached": False, "written": False}
@@ -187,7 +189,7 @@ def generate_source_template(spec: SourceSpec, ctx: InputContext) -> Dict[str, A
         outvars=DEFAULT_OUTVARS,
     )
 
-    key = _cache_key("hist", spec.staging_fpath, defs, ctx.filters)
+    key = _cache_key("hist", spec.staging_fpath, defs, filters)
     read_result = read_cached(
         key,
         ctx.hist_cache,
@@ -196,7 +198,7 @@ def generate_source_template(spec: SourceSpec, ctx: InputContext) -> Dict[str, A
         ctx.hm,
         treename=ctx.treename,
         defs=defs,
-        filters=ctx.filters,
+        filters=filters,
         rtype="numpy",
     )
 
@@ -232,16 +234,35 @@ def generate_observed_data(
     """
     target_path = get_data_path(ctx.input_dir, blinded=blinded)
     result = {"path": str(target_path), "cached": False, "written": False}
+    cuts = dict(ctx.cuts)
+    cuts.pop("ndbd_cutoff", None)
+    filters = build_cut_filters(ctx.hm, cuts)
+    metadata = {
+        "staging_id": str(ctx.staging_id),
+        "blinded": bool(blinded),
+        "cuts": {k: str(v) for k, v in cuts.items() if v},
+    }
 
     if not ctx.overwrite and data_exists(target_path):
-        debug(f"[CACHE HIT] Observed data exists: {target_path.name}")
-        return {**result, "cached": True}
+        try:
+            _, _, cached_metadata = read_observed_data(target_path)
+        except (OSError, KeyError, ValueError, TypeError):
+            cached_metadata = {}
+        if cached_metadata == metadata:
+            debug(f"[CACHE HIT] Observed data exists: {target_path.name}")
+            return {**result, "cached": True}
+        if ctx.dry_run:
+            return {**result, "stale": True}
+        raise ValueError(
+            f"Observed data cache metadata does not match the requested cuts: {target_path}. "
+            "Regenerate inputs with overwrite=True."
+        )
 
     if ctx.dry_run:
         return result
 
     defs = identity_uvdefs(DEFAULT_INVARS, DEFAULT_OUTVARS)
-    key = _cache_key("evt", data_fpath, defs, ctx.filters)
+    key = _cache_key("evt", data_fpath, defs, filters)
     data = read_cached(
         key,
         ctx.hist_cache,
@@ -249,15 +270,10 @@ def generate_observed_data(
         str(data_fpath),
         ctx.treename,
         defs=defs,
-        filters=ctx.filters,
+        filters=filters,
         rtype="numpy",
     )
 
-    metadata = {
-        "staging_id": str(ctx.staging_id),
-        "blinded": bool(blinded),
-        "cuts": {k: str(v) for k, v in ctx.cuts.items() if v},
-    }
     write_observed_data(
         target_path, data=np.asarray(data), metadata=metadata, overwrite=ctx.overwrite
     )
