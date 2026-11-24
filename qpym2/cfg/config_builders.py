@@ -10,7 +10,6 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from omegaconf import DictConfig, OmegaConf
 
-from qpym2.cfg.hydra_adapter import resolve_data_path
 from qpym2.cfg.layout import Layout
 from qpym2.cfg.model import (
     PRIOR_WIDTH_MODES,
@@ -288,32 +287,17 @@ def get_plots_dir(cfg: DictConfig) -> str:
 
 def get_syst_dir(cfg: DictConfig) -> str:
     """Return systematic results directory."""
-    layout = Layout.from_cfg(cfg)
-    if layout.syst is not None:
-        return str(layout.syst)
-    raise ValueError(
-        "No systematic results directory configured. "
-        "Set data_dir or systematic_dir in output_paths."
-    )
+    return str(Layout.from_cfg(cfg).syst)
 
 
 def get_toy_results_dir(cfg: DictConfig) -> str:
     """Return toy results directory."""
-    layout = Layout.from_cfg(cfg)
-    if layout.toys is not None:
-        return str(layout.toys)
-    raise ValueError(
-        "No toy results directory configured. "
-        "Set data_dir or toy_results_dir in output_paths."
-    )
+    return str(Layout.from_cfg(cfg).toys)
 
 
 def get_artifact_store_dir(cfg: DictConfig) -> str:
     """Extract artifact store directory path from Hydra config."""
-    val = Layout.from_cfg(cfg).artifacts
-    if val is not None:
-        return str(val)
-    return str(resolve_data_path(cfg, "artifact_store"))
+    return str(Layout.from_cfg(cfg).artifacts)
 
 
 def get_fit_data_dir(cfg: DictConfig) -> Path:

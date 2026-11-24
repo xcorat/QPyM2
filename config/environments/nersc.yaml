@@ -13,6 +13,8 @@ infrastructure:
     bm_dir: "BM_1ton"
     ndbd_mc_dir: "MC/ares/0vbb"
     bkg_mc_dir: "BM_1ton/out_ares"
+  # Only overrides are listed; remaining output/input directories are
+  # inherited from config/environments/base.yaml and resolved against data_root.
   output_paths:
     staging_dir: "MC/staging"
   data_files:

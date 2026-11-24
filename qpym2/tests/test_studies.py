@@ -35,6 +35,9 @@ def _make_cfg(tmp_path: Path) -> Config:
         bm_dir=tmp_path / "bm",
         bkg_mc=tmp_path / "bkg",
         ndbd_mc=tmp_path / "ndbd",
+        artifacts=tmp_path / "artifacts",
+        syst=tmp_path / "syst",
+        toys=tmp_path / "toys",
         jags=tmp_path / "dummy_jags.h5",
     )
     model = Model(
@@ -48,9 +51,12 @@ def _make_cfg(tmp_path: Path) -> Config:
     return Config(
         paths=paths,
         stage=Staging(),
+        model_key=model.key,
         model=model,
         run=Run(),
-        models={"tech_note_200": model},
+        model_specs={model.key: model.to_spec()},
+        co_cuts={},
+        ndbd_cutoffs={},
     )
 
 

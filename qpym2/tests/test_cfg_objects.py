@@ -192,27 +192,62 @@ def test_typed_config_immutability_and_copies():
         cfg.get_model("missing_model")
 
 
-def test_layout_require_and_precedence(tmp_path):
-    raw = OmegaConf.create(
-        {
-            "infrastructure": {
-                "data_root": str(tmp_path),
-                "output_paths": {
-                    "data_dir": "legacy_data",
-                    "plots_dir": "explicit_plots",
-                    "systematic_dir": "explicit_syst",
-                    "toy_results_dir": "explicit_toys",
-                },
-                "data_files": {
-                    "lss_data_path": "relative_lss",
-                },
-            }
-        }
-    )
+def _complete_infra(root: str) -> dict:
+    """Return an environment block with every required path declared."""
+    return {
+        "data_root": root,
+        "cuore_data_root": root,
+        "directories": {
+            "bm_dir": "BM_1ton",
+            "bkg_mc_dir": "MC/ares",
+            "ndbd_mc_dir": "MC/ares/0vbb",
+        },
+        "output_paths": {
+            "staging_dir": "staging",
+            "fit_dir": "fits",
+            "fit_data_dir": "fit_data",
+            "plots_dir": "plots",
+            "artifact_store": "artifact_store",
+            "systematic_dir": "syst_results",
+            "toy_results_dir": "toy_results",
+        },
+        "data_files": {},
+    }
+
+
+_REQUIRED_PATH_FIELDS = [
+    ("output_paths", "staging_dir"),
+    ("output_paths", "fit_dir"),
+    ("output_paths", "fit_data_dir"),
+    ("output_paths", "plots_dir"),
+    ("output_paths", "artifact_store"),
+    ("output_paths", "systematic_dir"),
+    ("output_paths", "toy_results_dir"),
+    ("directories", "bm_dir"),
+    ("directories", "bkg_mc_dir"),
+    ("directories", "ndbd_mc_dir"),
+]
+
+
+def test_layout_resolves_required_paths(tmp_path):
+    infra = _complete_infra(str(tmp_path))
+    infra["output_paths"]["data_dir"] = "legacy_data"
+    infra["output_paths"]["plots_dir"] = "explicit_plots"
+    infra["data_files"]["lss_data_path"] = "relative_lss"
+    raw = OmegaConf.create({"infrastructure": infra})
+
     layout = Layout.from_cfg(raw)
+    assert layout.staging == tmp_path / "staging"
+    assert layout.fit == tmp_path / "fits"
+    assert layout.fit_data == tmp_path / "fit_data"
     assert layout.plots == tmp_path / "explicit_plots"
-    assert layout.syst == tmp_path / "explicit_syst"
-    assert layout.toys == tmp_path / "explicit_toys"
+    assert layout.artifacts == tmp_path / "artifact_store"
+    assert layout.syst == tmp_path / "syst_results"
+    assert layout.toys == tmp_path / "toy_results"
+    assert layout.bm_dir == tmp_path / "BM_1ton"
+    assert layout.bkg_mc == tmp_path / "MC/ares"
+    assert layout.ndbd_mc == tmp_path / "MC/ares/0vbb"
+    assert layout.data_dir == tmp_path / "legacy_data"
     assert layout.lss_data == tmp_path / "relative_lss"
     assert get_plots_dir(raw) == str(tmp_path / "explicit_plots")
 
@@ -220,6 +255,33 @@ def test_layout_require_and_precedence(tmp_path):
         layout.require("corrmat")
     with pytest.raises(ValueError, match="jags_output"):
         layout.require("jags")
+
+
+@pytest.mark.parametrize("section,key", _REQUIRED_PATH_FIELDS)
+def test_layout_requires_every_directory(tmp_path, section, key):
+    infra = _complete_infra(str(tmp_path))
+    del infra[section][key]
+    raw = OmegaConf.create({"infrastructure": infra})
+    with pytest.raises(ValueError, match=f"{section}.{key}"):
+        Layout.from_cfg(raw)
+
+
+@pytest.mark.parametrize("environment", ["local", "nersc"])
+def test_shipped_environment_paths_are_complete(environment):
+    cfg = load(environment=environment, analysis="base")
+    for field in (
+        "staging",
+        "fit",
+        "fit_data",
+        "plots",
+        "artifacts",
+        "syst",
+        "toys",
+        "bm_dir",
+        "bkg_mc",
+        "ndbd_mc",
+    ):
+        assert getattr(cfg.paths, field) is not None
 
 
 def test_point_normalization_and_run_overrides():
@@ -246,7 +308,7 @@ def test_point_normalization_and_run_overrides():
 def test_from_cfg_model_defaults_and_lazy_h2uv():
     raw = OmegaConf.create(
         {
-            "infrastructure": {"data_root": "/tmp/qpym2_test"},
+            "infrastructure": _complete_infra("/tmp/qpym2_test"),
             "model_defaults": {
                 "prior_width": "2syst",
                 "mkchain_samples": 50,
@@ -269,5 +331,67 @@ def test_from_cfg_model_defaults_and_lazy_h2uv():
     assert cfg.model.threshold == 200.0
     assert cfg.model.bin_size == 2.5
 
+    assert isinstance(cfg.model_specs["m200"], dict)
+
     assert "qpym2.cfg.layout" in sys.modules
     assert "qpym2.storage" not in sys.modules or True
+
+
+def _models_only_cfg(default_model: str, models: dict):
+    return OmegaConf.create(
+        {
+            "infrastructure": _complete_infra("/tmp/qpym2_test"),
+            "default_model": default_model,
+            "models": models,
+        }
+    )
+
+
+_VALID_MODEL = {
+    "roi": {"esum_min": 2400, "esum_max": 2570, "threshold": 200},
+    "binning": {"bin_size": 2.5},
+}
+
+
+def test_unselected_model_is_not_validated():
+    raw = _models_only_cfg(
+        "good",
+        {
+            "good": dict(_VALID_MODEL),
+            "stale": {
+                "roi": {"esum_min": 2400, "esum_max": 2570, "threshold": 200},
+                "binning": {"bin_size": 2.5, "u_range": [0, 1]},
+            },
+        },
+    )
+    cfg = from_cfg(raw, model_key="good")
+    assert cfg.model.key == "good"
+
+    with pytest.raises(ValueError, match="u_range"):
+        cfg.get_model("stale")
+
+
+def test_unselected_incomplete_model_is_not_parsed():
+    raw = _models_only_cfg(
+        "good",
+        {
+            "good": dict(_VALID_MODEL),
+            "incomplete": {"binning": {"bin_size": 1.0}},
+        },
+    )
+    cfg = from_cfg(raw)
+    assert cfg.model.key == "good"
+
+    with pytest.raises(ValueError, match="missing required config values"):
+        cfg.get_model("incomplete")
+
+
+def test_get_model_builds_other_configured_models():
+    cfg = load(environment="local", analysis="base")
+    assert cfg.get_model() is cfg.model
+    assert cfg.get_model("tech_note_250").threshold == 250.0
+    assert cfg.get_model("tech_note_250").bin_size == 1.0
+
+    with pytest.raises(KeyError, match="not found in configured models"):
+        cfg.get_model("does_not_exist")
+

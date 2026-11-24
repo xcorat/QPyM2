@@ -3,7 +3,7 @@
 from dataclasses import dataclass
 import os
 from pathlib import Path
-from typing import Any, Optional, Union
+from typing import Any, Dict, Optional, Union
 
 from omegaconf import DictConfig
 
@@ -111,15 +111,41 @@ _REQUIRE_KEYS = {
     "corrmat": "infrastructure.data_files.bkg_syst_corrmat",
     "lss_data": "infrastructure.data_files.lss_data_path",
     "results_raw": "infrastructure.data_files.results_raw",
-    "syst": "infrastructure.output_paths.systematic_dir",
-    "toys": "infrastructure.output_paths.toy_results_dir",
-    "artifacts": "infrastructure.output_paths.artifact_store",
 }
+
+_REQUIRED_DIRECTORIES = (
+    ("staging", "output_paths", "staging_dir", False),
+    ("fit", "output_paths", "fit_dir", False),
+    ("fit_data", "output_paths", "fit_data_dir", False),
+    ("plots", "output_paths", "plots_dir", False),
+    ("artifacts", "output_paths", "artifact_store", False),
+    ("syst", "output_paths", "systematic_dir", False),
+    ("toys", "output_paths", "toy_results_dir", False),
+    ("bm_dir", "directories", "bm_dir", True),
+    ("bkg_mc", "directories", "bkg_mc_dir", True),
+    ("ndbd_mc", "directories", "ndbd_mc_dir", True),
+)
+
+
+def _missing_paths_error(missing: list) -> ValueError:
+    keys = "\n".join(f"  - {key}" for key in missing)
+    return ValueError(
+        "Missing required config paths:\n"
+        f"{keys}\n"
+        "Override them in the environment config (config/environments/<env>.yaml) "
+        "or inherit the defaults in config/environments/base.yaml."
+    )
 
 
 @dataclass(frozen=True)
 class Layout:
-    """Resolved filesystem paths for inputs, staging, outputs, and auxiliary files."""
+    """Resolved filesystem paths for inputs, staging, outputs, and auxiliary files.
+
+    Every directory path is required and must be declared in the environment
+    config or inherited from ``config/environments/base.yaml``. Only input files
+    needed by specific stages (``jags``, ``corrmat``, ``lss_data``,
+    ``results_raw``, ``reduced_data``) are optional.
+    """
 
     data_root: Path
     cuore_data_root: Path
@@ -130,15 +156,15 @@ class Layout:
     bm_dir: Path
     bkg_mc: Path
     ndbd_mc: Path
+    artifacts: Path
+    syst: Path
+    toys: Path
     jags: Optional[Path] = None
     reduced_data: Optional[str] = None
     corrmat: Optional[Path] = None
     lss_data: Optional[Path] = None
     results_raw: Optional[Path] = None
-    artifacts: Optional[Path] = None
     data_dir: Optional[Path] = None
-    syst: Optional[Path] = None
-    toys: Optional[Path] = None
 
     def require(self, field_name: str) -> Path:
         """Return a configured optional Path or raise an actionable ``ValueError``."""
@@ -169,36 +195,26 @@ class Layout:
             else "cuore_data_root"
         ) or "cuore_data_root"
 
-        staging = (
-            _opt_path(cfg, getattr(out_paths, "staging_dir", None)) or (data_root / "staging")
-        )
-        fit = _opt_path(cfg, getattr(out_paths, "fit_dir", None)) or (data_root / "fits")
-        fit_data = (
-            _opt_path(cfg, getattr(out_paths, "fit_data_dir", None)) or (data_root / "fit_data")
-        )
+        sections = {"output_paths": out_paths, "directories": dirs}
+        resolved: Dict[str, Path] = {}
+        missing: list = []
+        for field_name, section_name, key, is_raw_input in _REQUIRED_DIRECTORIES:
+            section = sections[section_name]
+            raw = getattr(section, key, None) if section is not None else None
+            if raw is None or str(raw).strip() == "":
+                missing.append(f"infrastructure.{section_name}.{key}")
+                continue
+            path = resolve_data_path(
+                cfg, raw, root_key=source_root_key if is_raw_input else None
+            )
+            if path is None:
+                missing.append(f"infrastructure.{section_name}.{key}")
+                continue
+            resolved[field_name] = Path(path)
+        if missing:
+            raise _missing_paths_error(missing)
+
         data_dir = _opt_path(cfg, getattr(out_paths, "data_dir", None))
-
-        explicit_plots = _opt_path(cfg, getattr(out_paths, "plots_dir", None))
-        plots = explicit_plots or ((data_dir / "plots") if data_dir else (fit / "plots"))
-
-        explicit_syst = _opt_path(cfg, getattr(out_paths, "systematic_dir", None))
-        syst = explicit_syst or ((data_dir / "syst_results") if data_dir else None)
-
-        explicit_toys = _opt_path(cfg, getattr(out_paths, "toy_results_dir", None))
-        toys = explicit_toys or ((data_dir / "toy_results") if data_dir else None)
-
-        artifacts = _opt_path(cfg, getattr(out_paths, "artifact_store", None))
-
-        bm_dir = _opt_path(
-            cfg, getattr(dirs, "bm_dir", None) or "BM_1ton", root_key=source_root_key
-        )
-        bkg_mc = _opt_path(
-            cfg, getattr(dirs, "bkg_mc_dir", None) or "MC/ares", root_key=source_root_key
-        )
-        ndbd_mc = _opt_path(
-            cfg, getattr(dirs, "ndbd_mc_dir", None) or "MC/ares/0vbb", root_key=source_root_key
-        )
-        assert bm_dir is not None and bkg_mc is not None and ndbd_mc is not None
 
         raw_jags = None
         if data_files is not None:
@@ -231,20 +247,11 @@ class Layout:
         return cls(
             data_root=data_root,
             cuore_data_root=cuore_data_root,
-            staging=staging,
-            fit=fit,
-            fit_data=fit_data,
-            plots=plots,
-            bm_dir=bm_dir,
-            bkg_mc=bkg_mc,
-            ndbd_mc=ndbd_mc,
             jags=jags,
             reduced_data=reduced_data,
             corrmat=corrmat,
             lss_data=lss_data,
             results_raw=results_raw,
-            artifacts=artifacts,
             data_dir=data_dir,
-            syst=syst,
-            toys=toys,
+            **resolved,
         )

@@ -37,7 +37,9 @@ pt = Point(co_cut="gamma10_v150", ndbd_cutoff="u1740", co_shift=0.8)
 ## Editing Rules
 
 - Keep paths (`environments/`), physics/models (`analysis/`), and sampler/batch settings (`execution_profiles/`) strictly separated.
+- Every `directories.*` and `output_paths.*` directory key is required and must have a default in `environments/base.yaml`; machine configs (`local.yaml`, `nersc.yaml`) only list `data_root` and the relative paths they override. A missing key is a load-time error, never inferred in code.
+- Prefer relative paths resolved against `infrastructure.data_root`; absolute paths pass through untouched.
 - Never add derived $u/v$ rotated coordinate limits to YAML; $u/v$ limits are derived in code from `esum_min`, `esum_max`, and `threshold`.
 - Only configure binning via `models.<name>.binning.bin_size` on the $e_1, e_2$ axes (`model_defaults` holds shared `smoothing`, `prior_width`, `mkchain_samples`, `roi.{esum_min, esum_max}`, and `cuts.roi_cuts`).
 - Relative paths in `environments/*.yaml` automatically resolve against `infrastructure.data_root` (or `QPYM2_DATA_DIR`). Explicit absolute paths pass through untouched.
-- Legacy configuration is archived in `config_old/`. Do not re-introduce monolithic or deprecated YAML files.
+- Legacy pre-v0.6 configuration is not shipped; do not re-introduce monolithic or deprecated YAML files.

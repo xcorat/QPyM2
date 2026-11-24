@@ -20,8 +20,10 @@ def test_get_default_selections():
 
 
 def test_get_config_defaults():
+    from qpym2.cfg import __version__
+
     cfg = get_config()
-    assert cfg.pipeline.version == "0.6.0"
+    assert cfg.pipeline.version == __version__
     assert "tech_note_200" in cfg.models
     assert cfg.staging.version == 3
     assert cfg.staging.roi.esum_min == 2400

@@ -103,7 +103,7 @@ def run_syst_template_binning(
         save_trace=save_traces,
     )
 
-    _, input_dir = storage_fits.resolve_storage_dirs(paths.require("fit_data"), model)
+    _, input_dir = storage_fits.resolve_storage_dirs(paths.fit_data, model)
     hm_base = model.h2uv
     comp_cfg_raw = model.component_dicts()
 

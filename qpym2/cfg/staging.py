@@ -360,7 +360,12 @@ class Staging:
 
         ndbd = sources.ndbd_mc
         data = sources.data
-        data_fname = layout.reduced_data or str(cfg.infrastructure.data_files.reduced_data)
+        if not layout.reduced_data:
+            raise ValueError(
+                "Missing required config value infrastructure.data_files.reduced_data "
+                "needed to stage observed data."
+            )
+        data_fname = layout.reduced_data
         source_roles = {
             "bkg_mc": {
                 "discovery": "jags_table",

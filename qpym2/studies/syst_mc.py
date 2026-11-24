@@ -100,7 +100,7 @@ def run_syst_mc(
         save_trace=save_traces,
     )
 
-    _, input_dir = storage_fits.resolve_storage_dirs(paths.require("fit_data"), model)
+    _, input_dir = storage_fits.resolve_storage_dirs(paths.fit_data, model)
     hm = model.h2uv
     jags_fpath = str(paths.require("jags"))
     corrmat_fpath = (

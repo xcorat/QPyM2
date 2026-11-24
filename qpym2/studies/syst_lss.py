@@ -151,7 +151,7 @@ def run_syst_lss(
         save_trace=save_traces,
     )
 
-    _, input_dir = storage_fits.resolve_storage_dirs(paths.require("fit_data"), model)
+    _, input_dir = storage_fits.resolve_storage_dirs(paths.fit_data, model)
     hm = model.h2uv
     comp_cfg_raw = model.component_dicts()
     pt = point.point

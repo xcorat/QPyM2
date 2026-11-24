@@ -4,14 +4,14 @@ from dataclasses import dataclass
 import logging
 import os
 from pathlib import Path
-from typing import Dict, List, Mapping, Optional, Tuple, Union
+from typing import Any, Dict, List, Mapping, Optional, Tuple, Union
 
 from hydra import compose, initialize_config_dir
 from hydra.core.global_hydra import GlobalHydra
 from omegaconf import DictConfig, OmegaConf
 
 from qpym2.cfg.layout import Layout, get_repo_root
-from qpym2.cfg.model import Model, resolve_model_key
+from qpym2.cfg.model import Model, build_model_specs, global_cut_maps, resolve_model_key
 from qpym2.cfg.run import Run
 from qpym2.cfg.staging import Staging
 
@@ -157,25 +157,39 @@ def get_default_selections(
 
 @dataclass(frozen=True)
 class Config:
-    """Top-level typed configuration bundle built once at an entry point."""
+    """Top-level typed configuration bundle built once at an entry point.
+
+    ``model`` is the validated, requested model. Other configured models are
+    kept as resolved plain containers and built on demand by :meth:`get_model`,
+    so a broken model that is never requested cannot fail a run.
+    """
 
     paths: Layout
     stage: Staging
+    model_key: str
     model: Model
     run: Run
-    models: Mapping[str, Model]
-    pipeline_version: str = "0.6.0"
+    model_specs: Mapping[str, Mapping[str, Any]]
+    co_cuts: Mapping[str, str]
+    ndbd_cutoffs: Mapping[str, str]
+    pipeline_version: str = "0.6.1"
 
     def get_model(self, model_key: Optional[str] = None) -> Model:
-        """Return the selected ``Model`` or look up another configured model by key."""
-        if model_key in (None, "default"):
+        """Return the selected ``Model`` or build another configured model by key."""
+        key = self.model_key if model_key in (None, "default") else str(model_key)
+        if key == self.model_key:
             return self.model
-        if model_key not in self.models:
+        if key not in self.model_specs:
             raise KeyError(
-                f"model_key '{model_key}' not found in configured models. "
-                f"Available models: {list(self.models.keys())}"
+                f"model_key '{key}' not found in configured models. "
+                f"Available models: {list(self.model_specs.keys())}"
             )
-        return self.models[model_key]
+        return Model.from_spec(
+            key,
+            self.model_specs[key],
+            co_cuts=self.co_cuts,
+            ndbd_cutoffs=self.ndbd_cutoffs,
+        )
 
 
 def from_cfg(
@@ -189,27 +203,34 @@ def from_cfg(
     stage = Staging.from_cfg(cfg, paths=paths, require_contract=require_staging_contract)
     resolved_key = resolve_model_key(cfg, model_key)
 
-    models_dict: Dict[str, Model] = {}
-    for key in cfg.models.keys():
-        val = cfg.models[key]
-        if isinstance(val, str):
-            continue
-        models_dict[str(key)] = Model.from_cfg(cfg, model_key=str(key))
-
-    if resolved_key not in models_dict:
-        models_dict[resolved_key] = Model.from_cfg(cfg, model_key=resolved_key)
+    model_specs = build_model_specs(cfg)
+    if resolved_key not in model_specs:
+        raise KeyError(
+            f"model_key '{resolved_key}' has no model definition. "
+            f"Available models: {list(model_specs.keys())}"
+        )
+    co_cuts, ndbd_cutoffs = global_cut_maps(cfg)
+    selected_model = Model.from_spec(
+        resolved_key,
+        model_specs[resolved_key],
+        co_cuts=co_cuts,
+        ndbd_cutoffs=ndbd_cutoffs,
+    )
 
     pipeline_sec = getattr(cfg, "pipeline", None)
     pipeline_version = (
-        str(getattr(pipeline_sec, "version", "0.6.0")) if pipeline_sec is not None else "0.6.0"
+        str(getattr(pipeline_sec, "version", "0.6.1")) if pipeline_sec is not None else "0.6.1"
     )
 
     return Config(
         paths=paths,
         stage=stage,
-        model=models_dict[resolved_key],
+        model_key=resolved_key,
+        model=selected_model,
         run=Run.from_cfg(cfg),
-        models=models_dict,
+        model_specs=model_specs,
+        co_cuts=co_cuts,
+        ndbd_cutoffs=ndbd_cutoffs,
         pipeline_version=pipeline_version,
     )
 

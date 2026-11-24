@@ -36,6 +36,9 @@ def storage_ctx(tmp_path):
         bm_dir=data_root / "BM_1ton",
         bkg_mc=data_root / "MC" / "ares",
         ndbd_mc=data_root / "MC" / "ares" / "0vbb",
+        artifacts=data_root / "artifacts",
+        syst=data_root / "syst",
+        toys=data_root / "toys",
         jags=data_root / "jags_bkg.h5",
         corrmat=data_root / "corrmat.csv",
     )

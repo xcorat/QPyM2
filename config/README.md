@@ -26,8 +26,8 @@ config/
 
 ### 1. Environments (`config/environments/`)
 Controls system-level paths, data roots, raw input directories, and output locations.
-- **`base.yaml`**: Declares standard directory variables, file naming conventions, `qroot` ROOT tree definitions, and default output paths (including `output_paths.artifact_store: "artifact_store"`).
-- **`local.yaml`**: Sets `infrastructure.data_root` to local storage (e.g. `/data/cuore/Analysis/MC`).
+- **`base.yaml`**: Declares every directory default (`directories.*`, `output_paths.*`), file naming conventions, and `qroot` ROOT tree definitions. All directory keys are required; a machine config only lists the values it overrides (typically just `data_root` and a few relative paths). Omitting a directory key is a load-time error.
+- **`local.yaml`**: Sets `infrastructure.data_root` to local storage (e.g. `/data/cuore/Analysis/MC`) and overrides the relative paths that differ from `base.yaml`.
 - **`nersc.yaml`**: Configured for NERSC Perlmutter execution paths under `/global/cfs/...`.
 
 ### 2. Staging (`config/staging/`)
@@ -55,7 +55,8 @@ Defines defaults for sampling and execution resources:
 Paths in configuration are resolved using predictable rules:
 1. **Explicit absolute paths**: If a path starts with `/`, it is treated as absolute and passed through unchanged.
 2. **Relative paths**: Relative paths are resolved against `infrastructure.data_root` (or the `QPYM2_DATA_DIR` environment variable if set).
-3. **Artifact Store**: Resolves to `<data_root>/<output_paths.artifact_store>` by default.
+3. **Raw inputs**: `directories.*` resolve against `infrastructure.cuore_data_root` when `staging.staging_input_root: "cuore_data_root"`.
+4. **Required keys**: Every `directories.*` and `output_paths.*` key has a relative default in `environments/base.yaml` and must be set after composition. `load()` raises `ValueError` listing any missing keys; paths are never inferred in code and nothing is derived from `output_paths.data_dir`.
 
 ---
 
@@ -96,4 +97,4 @@ Untouched legacy runners (`run_create_input.py`, `run_single_fit.py`, `run_fits.
 
 ## Legacy Config Preservation
 
-Pre-v0.6 configuration files (which contained coupled `hyperparams/` and `toys/` tiers, as well as per-model environment YAMLs) are backed up under `config_old/` for historical reference.
+Pre-v0.6 configuration files (which contained coupled `hyperparams/` and `toys/` tiers, as well as per-model environment YAMLs) are not part of the current tree; use git history if they are needed for reference.

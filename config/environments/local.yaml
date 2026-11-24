@@ -13,10 +13,14 @@ infrastructure:
     bm_dir: "BM_1ton"
     ndbd_mc_dir: "tech_note/0vbb"
     bkg_mc_dir: "tech_note/out_ares"
+  # Only paths that differ from config/environments/base.yaml are listed here;
+  # all others are relative defaults inherited from base and resolved against
+  # data_root.
   output_paths:
-    staging_dir: "staging"
     fit_dir: "tech_note/fits"
     plots_dir: "tech_note/plots"
+    systematic_dir: "tech_note/syst_results"
+    toy_results_dir: "tech_note/toy_results"
   data_files:
     bkg_syst_corrmat: "BM_1ton/fit/Output/default/CorrelationMatrix.csv"
     lss_data_path: "/data/cuore/Software/nersc-modern-docker/cuoremc-git/ares/data/Nature2021"

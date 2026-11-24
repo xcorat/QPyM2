@@ -7,7 +7,7 @@ canonical test/lint commands. This file maps the package.
 
 | Dir | Purpose | Canonical entry points |
 |---|---|---|
-| `cfg/` | Typed Hydra config objects + legacy shims | `load.py` (`load`, `from_cfg`, `Config`), `layout.py` (`Layout`), `staging.py` (`Staging`), `model.py` (`Model`), `point.py` (`Point`), `run.py` (`Run`), `syst_config.py`; compatibility shims `hydra_adapter.py`, `config_builders.py`; legacy helpers `params_grid.py`, `model_utils.py`, `toy_config.py` |
+| `cfg/` | Typed Hydra config objects + legacy shims | `load.py` (`load`, `from_cfg`, `Config`, `Config.get_model`), `layout.py` (`Layout`), `staging.py` (`Staging`), `model.py` (`Model`, `Model.from_spec`, `build_model_specs`), `point.py` (`Point`), `run.py` (`Run`), `syst_config.py`; compatibility shims `hydra_adapter.py`, `config_builders.py`; legacy helpers `params_grid.py`, `model_utils.py`, `toy_config.py` |
 | `run/` | Pipeline stage runners (`argparse` + library functions) | v0.6 canonical: `_cli.py`, `run_create_staging.py`, `run_create_storage_inputs.py`, `run_single_storage_fit.py`, `run_study.py`; legacy: `run_create_input.py`, `run_single_fit.py`, `run_fits.py`, `run_toy_batch.py`, `run_toy_fits.py`, `run_syst_lss.py`, `run_syst_mc.py`, `run_ndbd_shift_syst.py` |
 | `io/` | ROOT / HDF5 / CSV I/O | `rdf.py` (ROOT RDataFrame), `hdf.py` (pandas HDF), `staging_transforms.py`, `csv.py`, `toys.py` |
 | `fit/` | Fit construction, priors, results | `create_m2uv.py`, `params.py`, `fit.py`, `results.py`, `bias.py`, `syst.py`, `syst_lss.py` |

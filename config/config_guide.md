@@ -10,7 +10,8 @@ QPyM2 uses **Hydra + OmegaConf**, composed programmatically via `qpym2.cfg.load(
 
 ```yaml
 # config/config.yaml
-pipeline_version: "0.6.0"
+pipeline:
+  version: "0.6.1"
 
 defaults:
   - environments: local          # Tier 1: System infrastructure, data roots, output paths
@@ -34,10 +35,10 @@ All tier files use `@package _global_` and standard `.yaml` extensions.
 ## 2. Tier Details
 
 ### Tier 1: Environments (`config/environments/`)
-Contains machine-specific directory structures and path settings.
-- `base.yaml`: Abstract layout defining standard directory variables, file naming conventions, `qroot` ROOT tree definitions, and default output paths (e.g., `output_paths.artifact_store: "artifact_store"`).
-- `local.yaml`: Configures `infrastructure.data_root: "/data/cuore/Analysis/MC"` for local workstation development.
-- `nersc.yaml`: Configures `infrastructure.data_root: "/global/cfs/cdirs/cuore/..."` for NERSC Perlmutter execution.
+Contains the absolute data root plus relative directory overrides.
+- `base.yaml`: Declares every `directories.*` and `output_paths.*` key as a path relative to `infrastructure.data_root`, along with file naming conventions and `qroot` ROOT tree definitions. All directory keys are required: `Layout` raises at load time if one is missing, and no path is inferred in code.
+- `local.yaml`: Configures `infrastructure.data_root: "/data/cuore/Analysis/MC"` and only the relative paths that differ from `base.yaml` (`tech_note/fits`, `tech_note/plots`, `tech_note/syst_results`, `tech_note/toy_results`).
+- `nersc.yaml`: Configures `infrastructure.data_root: "/global/cfs/cdirs/cuore/..."` plus its overrides; remaining directories inherit from `base.yaml`. Absolute paths are allowed and pass through unchanged.
 
 ### Tier 2: Staging Contract (`config/staging/`)
 Specifies the transformation contract for producing staged `uvtree` ROOT files from raw data.
@@ -69,6 +70,9 @@ Paths are resolved deterministically in `Layout.from_cfg()` (`qpym2/cfg/layout.p
 1. **Explicit absolute paths**: Any path starting with `/` is resolved directly as a `Path`.
 2. **Relative paths**: Any relative path is resolved relative to `infrastructure.data_root`.
 3. **Environment variable override**: If `QPYM2_DATA_DIR` is set in the shell environment, it overrides `data_root` as the base directory for relative paths.
+4. **Raw inputs**: `directories.*` resolve against `infrastructure.cuore_data_root` when `staging.staging_input_root: "cuore_data_root"`, otherwise against `data_root`.
+
+Every directory key is required. Defaults live in `config/environments/base.yaml`; machine configs list only `data_root` and the paths they override. If a key is missing after composition, `load()` raises `ValueError` listing the missing keys — no path is inferred or derived from `data_dir` in code. Only input files (`data_files.jags_output`, `bkg_syst_corrmat`, `lss_data_path`, `results_raw`, `reduced_data`) may be omitted if the stage using them is not run.
 
 ---
 

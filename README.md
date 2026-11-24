@@ -82,6 +82,7 @@ from qpym2.cfg import load
 
 cfg = load(environment="local", model_key="tech_note_200")
 # cfg.paths (Layout), cfg.stage (Staging), cfg.model (Model), cfg.run (Run)
+# cfg.get_model(other_key) builds and validates another configured model on demand
 ```
 
 Submit staging jobs on NERSC Perlmutter with `bash scripts/submit_staging.sh`

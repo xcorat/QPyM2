@@ -115,7 +115,7 @@ def run_syst_bm_threshold(
 
     bm_modes = bkg_model.read_bm_variant_modes(raw_path, variant)
 
-    _, input_dir_syst = storage_fits.resolve_storage_dirs(paths.require("fit_data"), model_syst)
+    _, input_dir_syst = storage_fits.resolve_storage_dirs(paths.fit_data, model_syst)
     hm_syst = model_syst.h2uv
     comp_cfg_raw_syst = model_syst.component_dicts()
     pt = point.point
@@ -464,7 +464,7 @@ def run_syst_bm_binning(
                 f"ResultsRaw.h5 not found at '{raw_path}'. Configure infrastructure.data_files.results_raw."
             )
 
-    _, input_dir = storage_fits.resolve_storage_dirs(paths.require("fit_data"), model)
+    _, input_dir = storage_fits.resolve_storage_dirs(paths.fit_data, model)
     hm = model.h2uv
     comp_cfg_raw = model.component_dicts()
     pt = point.point

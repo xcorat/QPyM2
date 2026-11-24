@@ -3,7 +3,7 @@
 from dataclasses import dataclass, field
 from functools import cached_property
 import math
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Tuple
 
 from omegaconf import DictConfig, OmegaConf
 
@@ -62,33 +62,31 @@ def resolve_model_key(cfg: DictConfig, model_key: Optional[str] = "default") -> 
     return str(model_key)
 
 
-def _normalize_smoothing(model_cfg: Any) -> Any:
-    if hasattr(model_cfg, "smoothing"):
-        m_smoothing = model_cfg.smoothing
+def _normalize_smoothing(spec: Mapping[str, Any]) -> Any:
+    if "smoothing" in spec:
+        m_smoothing = spec["smoothing"]
         if isinstance(m_smoothing, bool):
             return (1, "k5b") if m_smoothing else False
-        enabled = getattr(m_smoothing, "enabled", True)
-        if enabled:
-            kernel = getattr(m_smoothing, "kernel", "k5b")
-            iterations = getattr(m_smoothing, "iterations", 1)
-            return (iterations, kernel)
+        if not isinstance(m_smoothing, Mapping):
+            return m_smoothing
+        if m_smoothing.get("enabled", True):
+            return (
+                int(m_smoothing.get("iterations", 1)),
+                str(m_smoothing.get("kernel", "k5b")),
+            )
         return False
-    if hasattr(model_cfg, "smooth"):
-        val = model_cfg.smooth
-        if OmegaConf.is_config(val):
-            val = OmegaConf.to_container(val, resolve=True)
+    if "smooth" in spec:
+        val = spec["smooth"]
         return tuple(val) if isinstance(val, list) else val
     return (1, "k5b")
 
 
-def _extract_components(cfg: DictConfig, model_cfg: Any) -> Tuple[Dict[str, Any], ...]:
-    raw_comps = None
-    if getattr(model_cfg, "components", None):
-        raw_comps = model_cfg.components
-    elif getattr(cfg, "components", None):
-        raw_comps = cfg.components
-    elif getattr(getattr(cfg, "analysis", None), "components", None):
-        raw_comps = cfg.analysis.components
+def _components_from(cfg: DictConfig, spec: Mapping[str, Any]) -> Tuple[Dict[str, Any], ...]:
+    raw_comps = spec.get("components")
+    if not raw_comps:
+        raw_comps = getattr(cfg, "components", None) or getattr(
+            getattr(cfg, "analysis", None), "components", None
+        )
 
     if not raw_comps:
         return ()
@@ -98,6 +96,44 @@ def _extract_components(cfg: DictConfig, model_cfg: Any) -> Tuple[Dict[str, Any]
         cdict = OmegaConf.to_container(comp, resolve=True) if OmegaConf.is_config(comp) else dict(comp)
         result.append(dict(cdict))
     return tuple(result)
+
+
+def build_model_specs(cfg: DictConfig) -> Dict[str, Dict[str, Any]]:
+    """Resolve every configured model into a plain dict without validating it.
+
+    Shared ``model_defaults`` and the fallback component grouping are applied
+    here, so :meth:`Model.from_spec` only needs the resolved container.
+    """
+    models = getattr(cfg, "models", None)
+    if not models:
+        raise ValueError("No models defined in configuration.")
+
+    specs: Dict[str, Dict[str, Any]] = {}
+    for key in models.keys():
+        raw_model = models[key]
+        if isinstance(raw_model, str):
+            continue
+        merged = merge_model_defaults(cfg, raw_model)
+        spec = (
+            OmegaConf.to_container(merged, resolve=True)
+            if OmegaConf.is_config(merged)
+            else dict(merged)
+        )
+        spec = dict(spec)
+        components = _components_from(cfg, spec)
+        if components:
+            spec["components"] = [dict(c) for c in components]
+        specs[str(key)] = spec
+    return specs
+
+
+def global_cut_maps(cfg: DictConfig) -> Tuple[Dict[str, str], Dict[str, str]]:
+    """Return the shared ``(co_cuts, ndbd_cutoffs)`` name-to-expression maps."""
+    cuts_cfg = getattr(cfg, "cuts", None)
+    return (
+        _extract_cut_mapping(cuts_cfg, "co_cuts"),
+        _extract_cut_mapping(cuts_cfg, "ndbd_cutoff"),
+    )
 
 
 def _extract_cut_mapping(cuts_cfg: Any, attr: str) -> Dict[str, str]:
@@ -195,43 +231,74 @@ class Model:
         """Return ``(co_cuts, ndbd_cutoffs)`` dicts (or ``None`` when unconfigured)."""
         return (dict(self.co_cuts) or None, dict(self.ndbd_cutoffs) or None)
 
-    @classmethod
-    def from_cfg(cls, cfg: DictConfig, model_key: Optional[str] = "default") -> "Model":
-        """Construct a ``Model`` from a composed Hydra ``DictConfig``."""
-        resolved_key = resolve_model_key(cfg, model_key)
-        raw_model = cfg.models[resolved_key]
-        model_cfg = merge_model_defaults(cfg, raw_model)
+    def to_spec(self) -> Dict[str, Any]:
+        """Return a plain-dict specification accepted by :meth:`from_spec`."""
+        spec: Dict[str, Any] = {
+            "name": self.name,
+            "roi": {
+                "esum_min": self.roi[0],
+                "esum_max": self.roi[1],
+                "threshold": self.threshold,
+            },
+            "binning": {"bin_size": self.bin_size},
+            "coord": self.coord,
+            "smooth": list(self.smooth) if isinstance(self.smooth, tuple) else self.smooth,
+            "prior_width": self.prior_width,
+            "mkchain_samples": self.mkchain_samples,
+            "components": [dict(c) for c in self.components],
+        }
+        if self.roi_cuts:
+            spec["cuts"] = {"roi_cuts": self.roi_cuts}
+        return spec
 
-        if "u_range" in model_cfg.binning or "v_range" in model_cfg.binning:
+    @classmethod
+    def from_spec(
+        cls,
+        key: str,
+        spec: Mapping[str, Any],
+        *,
+        co_cuts: Optional[Mapping[str, str]] = None,
+        ndbd_cutoffs: Optional[Mapping[str, str]] = None,
+    ) -> "Model":
+        """Validate and build one model from a resolved plain-dict specification."""
+        binning = spec.get("binning") or {}
+        if "u_range" in binning or "v_range" in binning:
             raise ValueError(
-                f"Model '{resolved_key}' uses deprecated binning.u_range/v_range. "
+                f"Model '{key}' uses deprecated binning.u_range/v_range. "
                 "Active h2uv configs derive rotated-axis ranges from roi/esum and threshold. "
                 "Please remove u_range/v_range and keep only binning.bin_size (defined in e1/e2 space)."
             )
 
-        esum_min = float(model_cfg.roi.esum_min)
-        esum_max = float(model_cfg.roi.esum_max)
-        threshold = float(model_cfg.roi.threshold)
-        bin_size = float(model_cfg.binning.bin_size)
-        coord = str(getattr(model_cfg, "coord", None) or getattr(model_cfg, "coord_type", None) or "h2uv")
-        name = str(getattr(model_cfg, "name", None) or f"hmu_{resolved_key}")
+        roi = spec.get("roi") or {}
+        missing = [
+            f"roi.{name}" for name in ("esum_min", "esum_max", "threshold") if name not in roi
+        ]
+        if "bin_size" not in binning:
+            missing.append("binning.bin_size")
+        if missing:
+            raise ValueError(
+                f"Model '{key}' is missing required config values: {', '.join(missing)}."
+            )
 
-        smooth = _normalize_smoothing(model_cfg)
-        prior_width = str(getattr(model_cfg, "prior_width", None) or "5sig")
+        esum_min = float(roi["esum_min"])
+        esum_max = float(roi["esum_max"])
+        threshold = float(roi["threshold"])
+        bin_size = float(binning["bin_size"])
+        coord = str(spec.get("coord") or spec.get("coord_type") or "h2uv")
+        name = str(spec.get("name") or f"hmu_{key}")
+
+        smooth = _normalize_smoothing(spec)
+        prior_width = str(spec.get("prior_width") or "5sig")
         resolve_prior_width(prior_width)
-        raw_samples = getattr(model_cfg, "mkchain_samples", None)
+        raw_samples = spec.get("mkchain_samples")
         mkchain_samples = int(raw_samples) if raw_samples is not None else 100
 
-        components = _extract_components(cfg, model_cfg)
-        cuts_cfg = getattr(cfg, "cuts", None)
-        co_cuts = _extract_cut_mapping(cuts_cfg, "co_cuts")
-        ndbd_cutoffs = _extract_cut_mapping(cuts_cfg, "ndbd_cutoff")
-
-        m_cuts = getattr(model_cfg, "cuts", None)
-        roi_cuts = getattr(m_cuts, "roi_cuts", None) if m_cuts is not None else None
+        components = tuple(dict(c) for c in (spec.get("components") or ()))
+        model_cuts = spec.get("cuts") or {}
+        roi_cuts = model_cuts.get("roi_cuts") if isinstance(model_cuts, Mapping) else None
 
         return cls(
-            key=resolved_key,
+            key=key,
             name=name,
             roi=(esum_min, esum_max),
             threshold=threshold,
@@ -241,7 +308,29 @@ class Model:
             prior_width=prior_width,
             mkchain_samples=mkchain_samples,
             components=components,
+            co_cuts=dict(co_cuts or {}),
+            ndbd_cutoffs=dict(ndbd_cutoffs or {}),
+            roi_cuts=str(roi_cuts) if roi_cuts else None,
+        )
+
+    @classmethod
+    def from_cfg(cls, cfg: DictConfig, model_key: Optional[str] = "default") -> "Model":
+        """Construct the requested ``Model`` from a composed Hydra ``DictConfig``.
+
+        Only the requested model is validated; other configured models are left
+        untouched until they are explicitly built.
+        """
+        resolved_key = resolve_model_key(cfg, model_key)
+        specs = build_model_specs(cfg)
+        if resolved_key not in specs:
+            raise KeyError(
+                f"model_key '{resolved_key}' has no model definition. "
+                f"Available models: {list(specs.keys())}"
+            )
+        co_cuts, ndbd_cutoffs = global_cut_maps(cfg)
+        return cls.from_spec(
+            resolved_key,
+            specs[resolved_key],
             co_cuts=co_cuts,
             ndbd_cutoffs=ndbd_cutoffs,
-            roi_cuts=str(roi_cuts) if roi_cuts else None,
         )

@@ -91,7 +91,9 @@ builders and config resolvers (`add_config_args`, `add_fit_args`,
 Hydra + OmegaConf loaded **programmatically** (not via `@hydra.main` and not
 exposed as Hydra CLI flags). `qpym2.cfg.load()` (`from_cfg()` for already-composed
 `DictConfig`) composes `config/config.yaml` and returns a typed `Config` bundle
-holding `(paths: Layout, stage: Staging, model: Model, run: Run, models)`:
+holding `(paths: Layout, stage: Staging, model_key: str, model: Model, run: Run,
+model_specs, co_cuts, ndbd_cutoffs)`. Only the requested model is validated;
+`cfg.get_model(key)` builds and validates any other configured model on demand.
 
 - Master defaults (`config/config.yaml`): `environments: local`,
   `staging: default`, `analysis: base`, `execution_profiles: nominal`.
@@ -102,7 +104,7 @@ holding `(paths: Layout, stage: Staging, model: Model, run: Run, models)`:
   - `config/execution_profiles/*.yaml` — `run.sampler.*`, `run.single_core`, `fit.save_trace`, and `execution.batch`.
 - Point-level cuts, energy shifts, blinding, and ROI exclusions are resolved via
   `qpym2.cfg.point.Point`.
-- Legacy pre-v0.6 configs are backed up in `config_old/`.
+- Legacy pre-v0.6 configs are not shipped; use git history if needed.
 - See `config/README.md` and `config/config_guide.md`; live YAML is the source of truth.
 - `qpym2/cfg/hydra_adapter.py` and `qpym2/cfg/config_builders.py` remain as thin
   compatibility shims over `qpym2.cfg.load` / typed objects for untouched legacy

@@ -21,16 +21,17 @@ infrastructure:
     ndbd_mc_dir: "MC/ares/0vbb"
     bkg_mc_dir: "MC/ares"
 
-  # Output locations (relative to data_root).
+  # Output locations (relative to data_root). Every key below except `data_dir`
+  # is required: configs may override them, but omitting one is a load error.
   output_paths:
     staging_dir: "staging"
     fit_dir: "fits"
     fit_data_dir: "fit_data"
     plots_dir: "plots"
     artifact_store: "artifact_store"
-    data_dir: null
-    systematic_dir: null
-    toy_results_dir: null
+    systematic_dir: "syst_results"
+    toy_results_dir: "toy_results"
+    data_dir: null  # legacy grouping only; no path is derived from it
 
   # Input files.
   data_files:
