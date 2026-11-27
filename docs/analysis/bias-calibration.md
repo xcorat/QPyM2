@@ -81,7 +81,9 @@ can apply the linear correction when given the calibration JSON. The
 calibration covariance is preserved in the JSON, but the usual downstream
 deterministic correction uses only `(a, b)`; propagation of coefficient
 uncertainty must be handled and recorded as part of the bias-correction
-systematic, rather than assumed to happen automatically.
+systematic, rather than assumed to happen automatically. See
+[`systematic-variations.md`](systematic-variations.md) for the current
+procedure and remaining implementation gap.
 
 ## Implementation caveats to resolve
 

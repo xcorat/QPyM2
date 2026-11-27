@@ -200,5 +200,7 @@ Before accepting a reference fit:
   provenance.
 
 This section stops at selecting and validating the reference fit. Signal
-injection bias calibration and systematic uncertainty evaluation follow in
-subsequent workflow steps.
+injection bias calibration is described in
+[`bias-calibration.md`](bias-calibration.md), and systematic uncertainty
+evaluation is described in
+[`systematic-variations.md`](systematic-variations.md).

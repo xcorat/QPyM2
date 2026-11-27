@@ -71,9 +71,11 @@ For the model-validation and reference-fit-selection step, see
 [model-validation-reference-selection.md](model-validation-reference-selection.md).
 For the signal-injection bias calibration in step 5, see
 [bias-calibration.md](bias-calibration.md).
+For the systematic-variation campaigns in step 6, see
+[systematic-variations.md](systematic-variations.md).
 
 This summary is based on the technical-note data, fit-model, methods, results,
 systematics, and QPyM2-guide sections, together with the v0.6 storage/config
 and systematics study guides and the recent staging, storage, and study
 architecture commits. Detailed study definitions, runner interfaces, and
-execution commands will be specified separately.
+execution commands are given in the step-specific notes linked above.

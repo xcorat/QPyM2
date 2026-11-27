@@ -100,7 +100,8 @@ pytest -m integration         # requires configured env + NERSC data
 - [`AGENTS.md`](AGENTS.md) — architecture, commands, conventions, gotchas
   (also nested in `qpym2/`, `config/`, `scripts/README.md`, `notebooks/`).
 - [`docs/setup.md`](docs/setup.md) — installation and environment validation.
+- [`docs/analysis/README.md`](docs/analysis/README.md) — step-by-step analysis workflow notes, including systematics campaigns and bias calibration.
 - [`docs/v0.6-storage-and-config-guide.md`](docs/v0.6-storage-and-config-guide.md) — v0.6 storage architecture, 4-tier config, studies, and fit runners.
-- [`docs/v0.6-systematics-study-guide.md`](docs/v0.6-systematics-study-guide.md) — systematics methodology, `study.yaml` schemas, and rate marginalisation.
+- [`docs/v0.6-systematics-study-guide.md`](docs/v0.6-systematics-study-guide.md) — systematics methodology, `study.yaml` schemas, and rate marginalisation. See [`docs/analysis/systematic-variations.md`](docs/analysis/systematic-variations.md) for the current step-6 runbook.
 - [`config/config_guide.md`](config/config_guide.md) & [`config/README.md`](config/README.md) — configuration tiers and typed API guide.
 - [`scripts/README.md`](scripts/README.md) — data-dir setup and staging job submission.
