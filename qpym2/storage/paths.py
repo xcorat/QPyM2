@@ -5,8 +5,8 @@ Implements the path contract:
   fit_data/
     roi_<min>_<max>/thr<val>/<coord>_b<bin_size>/
       input/
-        data.h5
-        data_blinded.h5
+        data_<selection_key>.h5
+        data_blinded_<selection_key>.h5
         <component_name>_<input_UUID>.h5
       output/
         fit_<output_UUID>.h5
@@ -20,6 +20,8 @@ Implements the path contract:
 """
 
 from contextlib import contextmanager
+import hashlib
+import json
 from pathlib import Path
 from typing import Dict, Iterator, Optional, Tuple, Union
 import uuid
@@ -75,9 +77,24 @@ def get_template_path(
     return Path(input_dir) / f"{component_name}_{input_uuid}.h5"
 
 
-def get_data_path(input_dir: Union[str, Path], blinded: bool = False) -> Path:
-    """Return path for binned observed data (data.h5 or data_blinded.h5)."""
-    fname = "data_blinded.h5" if blinded else "data.h5"
+def observed_data_key(staging_id: str, cuts: Dict[str, str]) -> str:
+    """Build a stable key for observed data selected with a particular cut set."""
+    identity = json.dumps(
+        {"staging_id": str(staging_id), "cuts": cuts},
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+    return hashlib.sha256(identity.encode("utf-8")).hexdigest()[:16]
+
+
+def get_data_path(
+    input_dir: Union[str, Path],
+    blinded: bool = False,
+    data_key: Optional[str] = None,
+) -> Path:
+    """Return the path for observed data, optionally addressed by its selection key."""
+    stem = "data_blinded" if blinded else "data"
+    fname = f"{stem}_{data_key}.h5" if data_key else f"{stem}.h5"
     return Path(input_dir) / fname
 
 

@@ -19,9 +19,6 @@ def _():
     from scipy.stats import pearsonr
 
     from qpym2.fit.bias import apply_bias_correction
-    from qpym2.storage.backend import read_fit
-    from qpym2.storage.inputs import resolve_storage_coords
-    from qpym2.storage.paths import get_output_dir
     from qpym2.studies.assembly import assemble_study
     from qpym2.utils.mathy import calc_intervals, get_mode, sample_weighted_mixture
 
@@ -37,7 +34,6 @@ def _():
         az,
         calc_intervals,
         get_mode,
-        get_output_dir,
         h5py,
         json,
         mo,
@@ -45,8 +41,6 @@ def _():
         pd,
         pearsonr,
         plt,
-        read_fit,
-        resolve_storage_coords,
         sample_weighted_mixture,
     )
 
@@ -54,12 +48,12 @@ def _():
 @app.cell
 def _(mo):
     mo.md(r"""
-    # QPyM2: BMMC (Stat-Only) Systematic Study Workbench
+    # QPyM2: BMMC Systematic Study Workbench
 
     Interactive inspection, diagnostics, and validation of Background Model Monte Carlo (BMMC) systematic fits in QPyM2 v0.6:
-    - **Stat-Only Mode**: Background component normalisation vectors are drawn directly and unperturbed from the raw JAGS MCMC chain ($\vec{N}_{\text{sample}} \in \text{mkchain}$), isolating pure background statistical fluctuations without covariance perturbation.
+    - **Sampling Mode**: Inspect whether background normalisation vectors use raw JAGS chain draws or covariance perturbations.
     - **MCMC Fit Diagnostics**: Inspect distributions of $0\nu\beta\beta$ mode (`ndbd_mode`), quantiles (`p16`, `p90`), log-likelihood scores (`max_logp`), and background component modes ($^{60}\text{Co}$, $^{238}\text{U}$, $^{232}\text{Th}$, others).
-    - **Weighting Schemes & Collapse Diagnostic**: Compare Equal Weights ($1/N$, recommended for posterior draws) vs Log-Likelihood Softmax Weights, tracking the **Effective Sample Size** ($N_{\text{eff}} = 1/\sum w_i^2$) to detect weight collapse.
+    - **Weighting Schemes & Collapse Diagnostic**: Inspect the production log-likelihood weighting and compare it with equal weights, tracking the **Effective Sample Size** ($N_{\text{eff}} = 1/\sum w_i^2$).
     - **Posterior Reconstruction & Nominal Comparison**: Reconstruct the mixture posterior, apply linear bias calibration if available, and extract $\Delta_{\text{mode}}$, $\Delta_{\text{left}}$, and $\Delta_{\text{right}}$ relative to the nominal fit.
     - **Sample-Size Convergence**: Track stability of systematic shifts as a function of sample count $k = 1, \dots, N$.
     - **Sensitivity Analysis**: Correlate sampled background normalizations against $n_{0\nu\beta\beta}$ to identify leading drivers of systematic shifts.
@@ -70,18 +64,18 @@ def _(mo):
 @app.cell
 def _(mo):
     study_dir_input = mo.ui.text(
-        value="studies/example_bmmc_study",
+        value="/data/cuore/Analysis/M2v6/studies/reference_bmmc",
         label="BMMC Study Directory",
         full_width=True,
     )
-    nominal_study_input = mo.ui.text(
-        value="studies/example_co_shift",
-        label="Optional Reference / Data Study (for nominal fit trace)",
+    nominal_trace_input = mo.ui.text(
+        value="/data/cuore/Analysis/M2v6/fit_data/roi_2400_2570/thr200/h2uv_b2.5/output/fit_2b48544eacba.nc",
+        label="Nominal Reference Fit Trace (.nc)",
         full_width=True,
     )
     bias_calib_input = mo.ui.text(
-        value="studies/example_bias_study/bias_calibration.json",
-        label="Optional Bias Calibration JSON Path",
+        value="/data/cuore/Analysis/M2v6/studies/reference_bias/bias_calibration.json",
+        label="Bias Calibration JSON Path",
         full_width=True,
     )
 
@@ -89,11 +83,11 @@ def _(mo):
         [
             mo.md("### Study Configuration & Paths"),
             study_dir_input,
-            nominal_study_input,
+            nominal_trace_input,
             bias_calib_input,
         ]
     )
-    return bias_calib_input, nominal_study_input, study_dir_input
+    return bias_calib_input, nominal_trace_input, study_dir_input
 
 
 @app.cell
@@ -102,7 +96,6 @@ def _(
     assemble_study,
     json,
     mo,
-    nominal_study_input,
     pd,
     study_dir_input,
 ):
@@ -112,8 +105,9 @@ def _(
         status_df = pd.DataFrame()
         results_df = pd.DataFrame()
         syst_summary_dict = {}
-        nominal_results_df = pd.DataFrame()
-        _header_ui = mo.callout(mo.md(f"⚠️ Study directory `{_sdir}` does not exist."), kind="alert")
+        _header_ui = mo.callout(
+            mo.md(f"⚠️ Study directory `{_sdir}` does not exist."), kind="danger"
+        )
     else:
         try:
             study_obj = assemble_study(_sdir)
@@ -121,7 +115,7 @@ def _(
         except Exception as _e:
             study_obj = None
             status_df = pd.DataFrame()
-            _header_ui = mo.callout(mo.md(f"⚠️ Error assembling study: {_e}"), kind="alert")
+            _header_ui = mo.callout(mo.md(f"⚠️ Error assembling study: {_e}"), kind="danger")
 
         # Load results.csv
         _res_path = _sdir / "results.csv"
@@ -134,11 +128,6 @@ def _(
                 syst_summary_dict = json.load(_f)
         else:
             syst_summary_dict = {}
-
-        # Load nominal study results if available
-        _nom_dir = Path(nominal_study_input.value)
-        _nom_res = _nom_dir / "results.csv"
-        nominal_results_df = pd.read_csv(_nom_res) if _nom_res.is_file() else pd.DataFrame()
 
         if study_obj is not None:
             _scfg = getattr(study_obj.cfg, "syst", None)
@@ -154,17 +143,14 @@ def _(
                 else "🟠 **Covariance Perturbation Mode (False)** — multivariate normal sampling"
             )
 
-            _m_key = (
-                study_obj.points[0].model_key
-                if (study_obj.points and hasattr(study_obj.points[0], "model_key"))
-                else getattr(getattr(study_obj.cfg, "reference", None), "model_key", "default")
-            )
+            _reference_point = study_obj.points[0] if study_obj.points else None
+            _m_key = getattr(_reference_point, "model_key", "default")
 
             _summary_md = f"""
             **Study Name:** `{study_obj.name}` | **Category:** `{getattr(_scfg, "category", "bmmc")}`  
             **Sampling Mode:** {_stat_mode_badge}  
             **Evaluation Points:** `{_n_points}` | **Collected MCMC Fits:** `{_n_samples_total}`  
-            **Reference Model:** `key={_m_key}`, `co_cut={getattr(study_obj.cfg.reference, "co_cut", "N/A")}`, `ndbd_cutoff={getattr(study_obj.cfg.reference, "ndbd_cutoff", "N/A")}`, `co_shift={getattr(study_obj.cfg.reference, "co_shift", 0.0)}`  
+            **Reference Model:** `key={_m_key}`, `co_cut={getattr(_reference_point, "co_cut", "N/A")}`, `ndbd_cutoff={getattr(_reference_point, "ndbd_cutoff", "N/A")}`, `co_shift={getattr(_reference_point, "co_shift", 0.0)}`<br>
             **MCMC Settings:** `chains={getattr(_scfg, "chains", 2)}`, `draws={getattr(_scfg, "draws", 2500)}`, `tune={getattr(_scfg, "tune", 500)}`
             """
 
@@ -191,7 +177,6 @@ def _(
 
     _header_ui
     return (
-        nominal_results_df,
         results_df,
         status_df,
         study_obj,
@@ -223,9 +208,7 @@ def _(
 
             # Match reference co_shift or point_id
             _ref_shift = (
-                float(getattr(getattr(study_obj, "cfg", None).reference, "co_shift", 1.0))
-                if study_obj
-                else 1.0
+                float(study_obj.points[0].co_shift) if study_obj and study_obj.points else 1.0
             )
             _matched_entry = None
 
@@ -262,7 +245,7 @@ def _(
                     kind="warn",
                 )
         except Exception as _e:
-            _calib_ui = mo.callout(mo.md(f"⚠️ Error reading calibration JSON: {_e}"), kind="alert")
+            _calib_ui = mo.callout(mo.md(f"⚠️ Error reading calibration JSON: {_e}"), kind="danger")
     else:
         _calib_ui = mo.callout(
             mo.md("ℹ️ **Bias calibration not found.** Displaying raw / uncorrected posteriors."),
@@ -468,13 +451,25 @@ def _(mo, np, plt, point_df):
 
 
 @app.cell
-def _(mo):
+def _(mo, results_df, study_obj):
+    if not results_df.empty and "stat_only" in results_df.columns:
+        _stat_only = bool(results_df["stat_only"].iloc[0])
+    elif study_obj is not None:
+        _stat_only = bool(study_obj.section("syst").get("stat_only", False))
+    else:
+        _stat_only = False
+
+    _default_weighting = (
+        "Equal Weights (diagnostic)"
+        if _stat_only
+        else "Log-Likelihood Weights (production collection)"
+    )
     weighting_selector = mo.ui.radio(
         options=[
-            "Equal Weights (1/N, recommended for stat-only)",
-            "Softmax Log-Likelihood Mode (pik)",
+            "Equal Weights (diagnostic)",
+            "Log-Likelihood Weights (production collection)",
         ],
-        value="Equal Weights (1/N, recommended for stat-only)",
+        value=_default_weighting,
         label="Mixture Weighting Method",
     )
 
@@ -503,7 +498,7 @@ def _(mo, np, plt, point_df, weighting_selector):
 
         if "Equal" in weighting_selector.value:
             weights = np.full(_n, 1.0 / _n)
-            _method_desc = "Equal weights $w_i = 1/N$ (pure posterior MCMC draws from JAGS chain)."
+            _method_desc = "Equal weights $w_i = 1/N$ (diagnostic alternative)."
         else:
             _scores = _logps - np.max(_logps)
             _w = np.exp(_scores)
@@ -525,18 +520,16 @@ def _(mo, np, plt, point_df, weighting_selector):
         _ax.grid(alpha=0.3)
         plt.tight_layout()
 
-        if "Softmax" in weighting_selector.value and (_n_eff < 2.0 or (_n_eff / _n) < 0.25):
+        if "Log-Likelihood" in weighting_selector.value and (_n_eff < 2.0 or (_n_eff / _n) < 0.25):
             _warning_box = mo.callout(
                 mo.md(
                     f"⚠️ **Weight Collapse Detected!**  \n"
                     f"The effective sample size is **$N_{{\\mathrm{{eff}}}} = {_n_eff:.1f}$** out of **{_n}** fits "
                     f"(the single best fit carries **{_max_w * 100:.1f}%** of the entire mixture weight).  \n"
-                    f"*Why this happens:* Because individual M2 fits differ by large log-likelihood values, "
-                    f"naive softmax exponentiation suppresses almost all MCMC samples.  \n"
-                    f"**Recommendation:** Use **Equal Weights ($1/N$)**, which is mathematically proper for "
-                    f"unperturbed MCMC draws from the JAGS posterior."
+                    f"The production BMMC collector uses these log-likelihood weights, so report this "
+                    f"collapse and compare against the equal-weight diagnostic before interpreting the mixture."
                 ),
-                kind="alert",
+                kind="danger",
             )
         else:
             _warning_box = mo.callout(
@@ -565,20 +558,17 @@ def _(
     apply_bias_correction,
     az,
     calc_intervals,
-    get_output_dir,
     h5py,
     mo,
-    nominal_results_df,
-    nominal_study_input,
+    nominal_trace_input,
     np,
     plt,
+    point_df,
     point_selector,
     popt,
-    resolve_storage_coords,
     sample_weighted_mixture,
     show_individual_traces,
     study_dir_input,
-    study_obj,
     weights,
 ):
     _sdir = Path(study_dir_input.value)
@@ -591,7 +581,7 @@ def _(
     if not _h5_path.is_file():
         _comp_ui = mo.callout(
             mo.md(f"⚠️ Task sample HDF5 `{_h5_path}` not found. Run fits or collection first."),
-            kind="alert",
+            kind="danger",
         )
         delta_mode = 0.0
         delta_right = 0.0
@@ -606,57 +596,32 @@ def _(
             _ndbd_samples, weights, n_draws=50000, rng=_rng
         )
 
-        # Resolve nominal posterior
-        # 1. Check storage output directory
-        if study_obj is not None:
+        _nominal_trace_path = Path(nominal_trace_input.value).expanduser()
+        if _nominal_trace_path.is_file():
             try:
-                _m_key = (
-                    study_obj.points[0].model_key
-                    if (study_obj.points and hasattr(study_obj.points[0], "model_key"))
-                    else getattr(getattr(study_obj.cfg, "reference", None), "model_key", "default")
+                _idata = az.from_netcdf(str(_nominal_trace_path))
+                nom_post = _idata.posterior["ndbd"].values.flatten()
+                _nom_source_note = (
+                    f"✓ Nominal fit trace: `{_nominal_trace_path}` ({len(nom_post):,} MCMC draws)."
                 )
-                _coords, _hm, _param_dir, _input_dir = resolve_storage_coords(
-                    study_obj.cfg, model_key=_m_key
-                )
-                _out_dir = get_output_dir(_param_dir)
-                # Find matching output_uuid from nominal_results_df
-                if not nominal_results_df.empty and "output_uuid" in nominal_results_df.columns:
-                    _ref_shift = float(
-                        getattr(getattr(study_obj, "cfg", None).reference, "co_shift", 1.0)
-                    )
-                    _match = nominal_results_df[nominal_results_df["co_shift"] == _ref_shift]
-                    if not _match.empty:
-                        _uuid = _match["output_uuid"].iloc[0]
-                        _nc_candidate = _out_dir / f"fit_{_uuid}.nc"
-                        if _nc_candidate.is_file():
-                            _idata = az.from_netcdf(str(_nc_candidate))
-                            nom_post = _idata.posterior["ndbd"].values.flatten()
-            except Exception:
-                pass
-
-        # 2. Check nominal study dir directly
-        if len(nom_post) == 0:
-            _nom_sdir = Path(nominal_study_input.value)
-            _candidate_nc = list(_nom_sdir.glob("*.nc"))
-            if _candidate_nc:
-                try:
-                    _idata = az.from_netcdf(str(_candidate_nc[0]))
-                    nom_post = _idata.posterior["ndbd"].values.flatten()
-                except Exception:
-                    pass
-
-        # 3. Fallback to sample 0
-        if len(nom_post) == 0:
-            nom_post = _ndbd_samples[0]
-            _nom_source_note = (
-                "⚠️ Storage nominal fit not found; using Sample 0 as reference fallback."
-            )
+            except Exception as _e:
+                raise ValueError(
+                    f"Could not load nominal fit trace {_nominal_trace_path}: {_e}"
+                ) from _e
         else:
-            _nom_source_note = (
-                f"✓ Resolved nominal fit trace from storage ({len(nom_post):,} MCMC draws)."
+            raise FileNotFoundError(
+                f"Nominal reference trace not found: {_nominal_trace_path}. "
+                "Set the Nominal Reference Fit Trace path before comparing shifts."
             )
 
         # Apply bias correction if available
+        _stat_only = (
+            bool(point_df["stat_only"].iloc[0])
+            if not point_df.empty and "stat_only" in point_df.columns
+            else False
+        )
+        _sampling_label = "Stat-Only" if _stat_only else "Covariance-Perturbed"
+
         if popt is not None:
             _nom_plot = apply_bias_correction(nom_post, popt)
             _syst_plot = apply_bias_correction(combined_syst_post, popt)
@@ -726,7 +691,7 @@ def _(
             histtype="step",
             color="#ff7f0e",
             linewidth=2.2,
-            label=f"BMMC Stat-Only Mixture{_label_suffix}",
+            label=f"BMMC {_sampling_label} Mixture{_label_suffix}",
         )
         _ax.axvline(
             _mode_syst,
@@ -754,7 +719,7 @@ def _(
         plt.tight_layout()
 
         _kpi_md = f"""
-        | Metric | Nominal Fit | BMMC (Stat-Only) Mixture | Systematic Shift ($\Delta$) |
+        | Metric | Nominal Fit | BMMC ({_sampling_label}) Mixture | Systematic Shift ($\Delta$) |
         | :--- | :---: | :---: | :---: |
         | **Mode** | `{_mode_nom:.2f}` counts | `{_mode_syst:.2f}` counts | **$\Delta_{{\\mathrm{{mode}}}} = {delta_mode:+.2f}$ counts** |
         | **68.27% HDI Interval** | `[{_lo_nom:.2f}, {_hi_nom:.2f}]` | `[{_lo_syst:.2f}, {_hi_syst:.2f}]` | **$\Delta_{{\\mathrm{{left}}}} = {delta_left:+.2f}$**, **$\Delta_{{\\mathrm{{right}}}} = {delta_right:+.2f}$** |

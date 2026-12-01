@@ -8,52 +8,37 @@ app = marimo.App(width="medium")
 def _():
     import json
     from pathlib import Path
-    from typing import Dict, List, Optional, Tuple, Union
 
     import arviz as az
     import h5py
     import matplotlib.pyplot as plt
-    from matplotlib.patches import Patch
     import marimo as mo
     import numpy as np
     import pandas as pd
-    from omegaconf import OmegaConf
 
     from qpym2.fit.bias import apply_bias_correction
     from qpym2.io.bkg_model import list_bm_variants, read_bm_variant_modes
     from qpym2.storage.backend import read_fit
     from qpym2.storage.paths import get_output_dir
-    from qpym2.storage.study import init_study_db
     from qpym2.studies.assembly import assemble_study
-    from qpym2.syst.core import SystDelta, combine_deltas, compute_deltas
+    from qpym2.syst.core import SystDelta, combine_deltas
     from qpym2.syst.io import load_syst_result
     from qpym2.syst.plots import plot_combined_posterior, plot_delta_table, plot_rate_posterior
-    from qpym2.syst.rate import F130, N_TEO2, to_rate
+    from qpym2.syst.rate import to_rate
     from qpym2.syst.smear import smear_posterior
     from qpym2.utils.mathy import calc_intervals, get_mode
 
     return (
-        Dict,
-        F130,
-        List,
-        N_TEO2,
-        OmegaConf,
-        Optional,
-        Patch,
         Path,
         SystDelta,
-        Tuple,
-        Union,
         apply_bias_correction,
         assemble_study,
         az,
         calc_intervals,
         combine_deltas,
-        compute_deltas,
         get_mode,
         get_output_dir,
         h5py,
-        init_study_db,
         json,
         list_bm_variants,
         load_syst_result,
@@ -76,8 +61,10 @@ def _(mo):
     mo.md(r"""
     # QPyM2: Background Model & Rate Systematics Study Workbench
 
+    For these M2v6 studies, launch with `QPYM2_DATA_DIR=/data/cuore/Analysis/M2v6` so the matching model and path configuration is loaded.
+
     Interactive inspection, diagnostics, and validation of Background Model (BM) and Rate Systematics in QPyM2 v0.6:
-    - **BM Threshold (`bm_threshold`)**: Evaluates the impact of raising the detector threshold from 200 keV to 250 keV (`Threshold250` vs nominal `Threshold200`). This modifies the M2 fit ROI to $e_1, e_2 \ge 250\text{ keV}$ and overrides MC normalisations with the upstream JAGS modes.
+    - **BM Threshold (`bm_threshold`)**: Compares the 150 keV (`Threshold150`) and 250 keV (`Threshold250`) systematic fits separately against the nominal 200 keV reference. Each threshold uses its own model inputs and study directory.
     - **BM Binning (`bm_binning`)**: Evaluates upstream JAGS background model binning choices (`MinBinSize_5_20`, `MinBinSize_25_60`, `BinningIntraAlphaBands`) on nominal geometry. Systematic shifts are aggregated via an **envelope** across variants:
       $$\Delta_{\text{left}} = \min_v \Delta_{\text{left}}^{(v)}, \quad \Delta_{\text{right}} = \max_v \Delta_{\text{right}}^{(v)}$$
     - **Template Likelihood Binning (`bin_size`)**: Evaluates the impact of coarser 2D $(u, v)$ binning (e.g. 2.0 or 5.0 keV) on fitted $0\nu\beta\beta$ rates.
@@ -90,26 +77,27 @@ def _(mo):
 def _(mo):
     study_type_select = mo.ui.dropdown(
         options={
-            "studies/example_bm_threshold_study": "BM Threshold Study (Threshold250)",
-            "studies/example_bm_binning_study": "BM Binning Study (MinBinSize, IntraAlpha)",
-            "studies/example_syst_rate": "Master Systematic Rate Study (Smearing & Limits)",
+            "BM Threshold — 250 keV vs 200 keV": "/data/cuore/Analysis/M2v6/studies/reference_bm_threshold",
+            "BM Threshold — 150 keV vs 200 keV": "/data/cuore/Analysis/M2v6/studies/reference_bm_threshold_150",
+            "BM Binning — nominal 200 keV": "/data/cuore/Analysis/M2v6/studies/reference_bm_binning",
+            "Master Systematic Rate Study (Smearing & Limits)": "studies/example_syst_rate",
         },
-        value="studies/example_bm_threshold_study",
-        label="Select Example Study Preset",
+        value="BM Threshold — 150 keV vs 200 keV",
+        label="Select Study Preset",
     )
     study_dir_input = mo.ui.text(
-        value="studies/example_bm_threshold_study",
+        value="",
         label="Custom Study Directory",
         full_width=True,
     )
     nominal_study_input = mo.ui.text(
-        value="studies/example_co_shift",
+        value="/data/cuore/Analysis/M2v6/studies/co_shift",
         label="Optional Reference / Data Study (for nominal fit trace)",
         full_width=True,
     )
     bias_calib_input = mo.ui.text(
-        value="studies/example_bias_study/bias_calibration.json",
-        label="Optional Bias Calibration JSON Path",
+        value="/data/cuore/Analysis/M2v6/studies/reference_bias/bias_calibration.json",
+        label="Bias Calibration JSON Path",
         full_width=True,
     )
     results_raw_input = mo.ui.text(
@@ -121,6 +109,9 @@ def _(mo):
     mo.vstack(
         [
             mo.md("### Study Configuration & Paths"),
+            mo.md(
+                "Choose a preset or enter a custom directory. Leave the custom path blank to use the preset."
+            ),
             study_type_select,
             study_dir_input,
             nominal_study_input,
@@ -148,20 +139,25 @@ def _(
     study_dir_input,
     study_type_select,
 ):
-    _chosen_dir = study_dir_input.value if study_dir_input.value else study_type_select.value
-    _sdir = Path(_chosen_dir)
+    _chosen_dir = str(study_dir_input.value).strip() or str(study_type_select.value)
+    selected_study_dir = Path(_chosen_dir).expanduser()
+    _sdir = selected_study_dir
 
     study_obj = None
     status_df = pd.DataFrame()
     results_df = pd.DataFrame()
     syst_summary_dict = {}
     delta_table_df = pd.DataFrame()
-    rate_summary_dict = {}
     nominal_results_df = pd.DataFrame()
-    active_category = "bm_threshold"
+    active_category = "unknown"
+    requested_variant = ""
+    requested_model_key_syst = ""
+    requested_variants = []
 
     if not _sdir.exists():
-        _header_ui = mo.callout(mo.md(f"⚠️ Study directory `{_sdir}` does not exist."), kind="alert")
+        _header_ui = mo.callout(
+            mo.md(f"⚠️ Study directory `{_sdir}` does not exist."), kind="danger"
+        )
     else:
         try:
             study_obj = assemble_study(_sdir)
@@ -185,49 +181,35 @@ def _(
         _dt_path = _sdir / "delta_table.csv"
         delta_table_df = pd.read_csv(_dt_path) if _dt_path.is_file() else pd.DataFrame()
 
-        _rate_sum_path = _sdir / "syst_rate_summary.json"
-        if _rate_sum_path.is_file():
-            try:
-                with open(_rate_sum_path, "r", encoding="utf-8") as _f:
-                    rate_summary_dict = json.load(_f)
-            except Exception:
-                rate_summary_dict = {}
-
         # Nominal results if available
         _nom_dir = Path(nominal_study_input.value)
         _nom_res = _nom_dir / "results.csv"
         nominal_results_df = pd.read_csv(_nom_res) if _nom_res.is_file() else pd.DataFrame()
 
-        _scfg = getattr(study_obj.cfg, "syst", None) if study_obj else None
-        active_category = (
-            str(getattr(_scfg, "category", getattr(study_obj.cfg.study, "type", "syst")))
-            if study_obj
-            else "unknown"
-        )
-        if not results_df.empty and "category" in results_df.columns:
+        _syst_cfg = study_obj.section("syst") if study_obj else {}
+        active_category = str(_syst_cfg.get("category", "unknown"))
+        requested_variant = str(_syst_cfg.get("variant", ""))
+        requested_model_key_syst = str(_syst_cfg.get("model_key_syst", ""))
+        requested_variants = [str(v) for v in (_syst_cfg.get("variants") or [])]
+        if active_category == "unknown" and not results_df.empty and "category" in results_df:
             active_category = str(results_df["category"].iloc[0])
 
         _cat_badge = {
-            "bm_threshold": "🟣 **BM Threshold (`bm_threshold`)** — `Threshold250` vs `Threshold200` (ROI $e_1, e_2 \ge 250$ keV)",
+            "bm_threshold": f"🟣 **BM Threshold (`bm_threshold`)** — `{requested_variant}` / `{requested_model_key_syst}` vs nominal `tech_note_200`",
             "bm_binning": "🟢 **BM Binning (`bm_binning`)** — Envelope across `MinBinSize` & `IntraAlpha` variants",
             "bin_size": "🟡 **Template Binning (`bin_size`)** — 2D $(u, v)$ likelihood binning",
             "syst_rate": "🔴 **Master Rate (`syst_rate`)** — Full quadrature smearing & limit extraction",
         }.get(active_category, f"🔵 **Systematic Category:** `{active_category}`")
 
-        _m_key = (
-            study_obj.points[0].model_key
-            if (study_obj and study_obj.points and hasattr(study_obj.points[0], "model_key"))
-            else getattr(getattr(study_obj.cfg, "reference", None), "model_key", "default")
-            if study_obj
-            else "default"
-        )
+        _ref_point = study_obj.points[0] if study_obj and study_obj.points else None
+        _m_key = getattr(_ref_point, "model_key", "default")
 
         _summary_md = f"""
         **Study Name:** `{study_obj.name if study_obj else 'N/A'}` | {_cat_badge}  
-        **Study Directory:** `{_sdir}`  
+        **Study Directory:** `{selected_study_dir}`<br>
         **Evaluation Points:** `{len(study_obj.points) if study_obj else 0}` | **Collected Rows:** `{len(results_df)}`  
-        **Reference Model:** `key={_m_key}`, `co_cut={getattr(getattr(study_obj, 'cfg', None).reference, 'co_cut', 'N/A') if study_obj else 'N/A'}`, `ndbd_cutoff={getattr(getattr(study_obj, 'cfg', None).reference, 'ndbd_cutoff', 'N/A') if study_obj else 'N/A'}`  
-        **MCMC Settings:** `chains={getattr(_scfg, 'chains', 2) if _scfg else 2}`, `draws={getattr(_scfg, 'draws', 2500) if _scfg else 2500}`, `tune={getattr(_scfg, 'tune', 500) if _scfg else 500}`
+        **Reference Model:** `key={_m_key}`, `co_cut={getattr(_ref_point, 'co_cut', 'N/A')}`, `ndbd_cutoff={getattr(_ref_point, 'ndbd_cutoff', 'N/A')}`<br>
+        **MCMC Settings:** `chains={_syst_cfg.get('chains', 2)}`, `draws={_syst_cfg.get('draws', 2500)}`, `tune={_syst_cfg.get('tune', 500)}`
         """
 
         _display_cols = [
@@ -235,6 +217,10 @@ def _(
             for c in [
                 "task_id",
                 "point_id",
+                "variant",
+                "model_key_syst",
+                "model_key",
+                "variants",
                 "co_shift",
                 "n_samples_completed",
                 "n_samples_target",
@@ -259,8 +245,11 @@ def _(
         active_category,
         delta_table_df,
         nominal_results_df,
-        rate_summary_dict,
+        requested_model_key_syst,
+        requested_variant,
+        requested_variants,
         results_df,
+        selected_study_dir,
         status_df,
         study_obj,
         syst_summary_dict,
@@ -268,20 +257,12 @@ def _(
 
 
 @app.cell
-def _(
-    Path,
-    bias_calib_input,
-    json,
-    mo,
-    study_dir_input,
-    study_obj,
-):
+def _(Path, bias_calib_input, json, mo, selected_study_dir, study_obj):
     _calib_path = Path(bias_calib_input.value)
     if not _calib_path.is_file():
-        _calib_path = Path(study_dir_input.value) / "bias_calibration.json"
+        _calib_path = Path(selected_study_dir) / "bias_calibration.json"
 
     popt = None
-    calibration_info = None
 
     if _calib_path.is_file():
         try:
@@ -311,7 +292,6 @@ def _(
                 _a = float(_matched_entry["a"])
                 _b = float(_matched_entry["b"])
                 popt = (_a, _b)
-                calibration_info = _matched_entry
                 _calib_ui = mo.callout(
                     mo.md(
                         f"✓ **Linear Bias Calibration Loaded** from `{_calib_path.name}`: "
@@ -328,7 +308,7 @@ def _(
                     kind="warn",
                 )
         except Exception as _e:
-            _calib_ui = mo.callout(mo.md(f"⚠️ Error reading calibration JSON: {_e}"), kind="alert")
+            _calib_ui = mo.callout(mo.md(f"⚠️ Error reading calibration JSON: {_e}"), kind="danger")
     else:
         _calib_ui = mo.callout(
             mo.md("ℹ️ **Bias calibration not found.** Displaying raw / uncorrected posteriors."),
@@ -336,7 +316,7 @@ def _(
         )
 
     _calib_ui
-    return calibration_info, popt
+    return (popt,)
 
 
 @app.cell
@@ -364,14 +344,18 @@ def _(mo, results_df, status_df):
 def _(
     Path,
     active_category,
+    h5py,
     mo,
     np,
     pd,
     point_selector,
+    requested_model_key_syst,
+    requested_variant,
+    requested_variants,
     results_df,
-    study_dir_input,
+    selected_study_dir,
 ):
-    _sdir = Path(study_dir_input.value)
+    _sdir = Path(selected_study_dir)
     _pid = point_selector.value
     _task_csv = _sdir / "tasks" / f"syst_{active_category}_{_pid}.csv"
 
@@ -384,9 +368,83 @@ def _(
     else:
         point_df = pd.DataFrame()
 
-    has_point_data = not point_df.empty
+    _has_task_data = not point_df.empty
+    _mismatches = []
+    _task_h5 = _sdir / "tasks" / f"syst_{active_category}_{_pid}_samples.h5"
 
-    if has_point_data:
+    if _has_task_data and active_category == "bm_threshold":
+        if requested_variant:
+            _actual_variants = (
+                set(point_df["variant"].dropna().astype(str))
+                if "variant" in point_df.columns
+                else set()
+            )
+            if _actual_variants != {requested_variant}:
+                _mismatches.append(
+                    f"study.yaml requests `{requested_variant}`, but task CSV contains "
+                    f"`{', '.join(sorted(_actual_variants)) or 'no variant'}`."
+                )
+        if requested_model_key_syst:
+            _actual_models = (
+                set(point_df["model_key_syst"].dropna().astype(str))
+                if "model_key_syst" in point_df.columns
+                else set()
+            )
+            if _actual_models != {requested_model_key_syst}:
+                _mismatches.append(
+                    f"study.yaml requests model `{requested_model_key_syst}`, but task CSV "
+                    f"contains `{', '.join(sorted(_actual_models)) or 'no model key'}`."
+                )
+        if _task_h5.is_file():
+            with h5py.File(_task_h5, "r") as _hf:
+                _h5_variant = _hf.attrs.get("variant", "")
+                _h5_model = _hf.attrs.get("model_key_syst", "")
+                if isinstance(_h5_variant, bytes):
+                    _h5_variant = _h5_variant.decode()
+                if isinstance(_h5_model, bytes):
+                    _h5_model = _h5_model.decode()
+                if requested_variant and str(_h5_variant) != requested_variant:
+                    _mismatches.append(
+                        f"task HDF5 contains variant `{_h5_variant}`, not `{requested_variant}`."
+                    )
+                if requested_model_key_syst and str(_h5_model) != requested_model_key_syst:
+                    _mismatches.append(
+                        f"task HDF5 contains model `{_h5_model}`, not `{requested_model_key_syst}`."
+                    )
+        else:
+            _mismatches.append(f"Task samples file `{_task_h5.name}` is missing.")
+    elif _has_task_data and active_category == "bm_binning" and requested_variants:
+        _expected_variants = set(requested_variants)
+        _actual_variants = (
+            set(point_df["variant"].dropna().astype(str))
+            if "variant" in point_df.columns
+            else set()
+        )
+        if _actual_variants != _expected_variants:
+            _mismatches.append(
+                "study.yaml and task CSV variants differ: expected "
+                f"`{', '.join(sorted(_expected_variants))}`, found "
+                f"`{', '.join(sorted(_actual_variants)) or 'none'}`."
+            )
+        if _task_h5.is_file():
+            with h5py.File(_task_h5, "r") as _hf:
+                _raw_variants = np.asarray(_hf.attrs.get("variants", [])).reshape(-1)
+                _h5_variants = {
+                    value.decode() if isinstance(value, bytes) else str(value)
+                    for value in _raw_variants
+                }
+            if _h5_variants != _expected_variants:
+                _mismatches.append(
+                    "study.yaml and task HDF5 variants differ: expected "
+                    f"`{', '.join(sorted(_expected_variants))}`, found "
+                    f"`{', '.join(sorted(_h5_variants)) or 'none'}`."
+                )
+        else:
+            _mismatches.append(f"Task samples file `{_task_h5.name}` is missing.")
+
+    has_point_data = _has_task_data and not _mismatches
+
+    if _has_task_data:
         _n_rows = len(point_df)
         _vars = list(point_df["variant"].unique()) if "variant" in point_df.columns else []
         _mode_col = (
@@ -406,6 +464,8 @@ def _(
             c
             for c in [
                 "variant",
+                "model_key",
+                "model_key_syst",
                 "ndbd_mode",
                 "ndbd_p16",
                 "ndbd_p90",
@@ -418,12 +478,21 @@ def _(
             if c in point_df.columns
         ]
 
-        _table_ui = mo.vstack(
-            [
-                mo.md(_stats_summary),
-                mo.ui.table(point_df[_show_cols]),
-            ]
-        )
+        _table_items = []
+        if _mismatches:
+            _table_items.append(
+                mo.callout(
+                    mo.md(
+                        "### ⚠️ Task artifacts do not match this study configuration\n\n"
+                        + "\n\n".join(_mismatches)
+                        + "\n\nDo not interpret the derived shifts from these files. "
+                        "Use a clean study directory and rerun the requested variant."
+                    ),
+                    kind="danger",
+                )
+            )
+        _table_items.extend([mo.md(_stats_summary), mo.ui.table(point_df[_show_cols])])
+        _table_ui = mo.vstack(_table_items)
     else:
         _table_ui = mo.callout(
             mo.md(
@@ -443,20 +512,16 @@ def _(
     apply_bias_correction,
     az,
     calc_intervals,
-    compute_deltas,
-    get_mode,
     get_output_dir,
     has_point_data,
-    mo,
     nominal_results_df,
     nominal_study_input,
-    np,
     pd,
     point_df,
     point_selector,
     popt,
     read_fit,
-    study_dir_input,
+    selected_study_dir,
     study_obj,
     syst_summary_dict,
 ):
@@ -468,7 +533,7 @@ def _(
 
     if has_point_data:
         # 1. Resolve Nominal Posterior & Mode
-        _sdir = Path(study_dir_input.value)
+        _sdir = Path(selected_study_dir)
         _nom_dir = Path(nominal_study_input.value)
         _nom_post_raw = None
 
@@ -566,7 +631,6 @@ def _(
             "category": active_category,
             "n_variants": len(df_deltas),
         }
-
     return delta_summary, df_deltas, nominal_mode, nominal_post
 
 
@@ -620,15 +684,7 @@ def _(active_category, delta_summary, mo, nominal_mode, point_selector):
 
 
 @app.cell
-def _(
-    active_category,
-    df_deltas,
-    has_point_data,
-    mo,
-    np,
-    plt,
-    point_selector,
-):
+def _(active_category, df_deltas, has_point_data, mo, np, plt, point_selector):
     if not has_point_data or df_deltas.empty:
         _plot_ui = mo.md("No delta shift data available to plot.")
     else:
@@ -686,12 +742,12 @@ def _(
     np,
     plt,
     point_selector,
-    study_dir_input,
+    selected_study_dir,
 ):
     if not has_point_data:
         _overlay_ui = mo.md("")
     else:
-        _sdir = Path(study_dir_input.value)
+        _sdir = Path(selected_study_dir)
         _pid = point_selector.value
         _h5_samples_path = _sdir / "tasks" / f"syst_{active_category}_{_pid}_samples.h5"
 
@@ -783,6 +839,8 @@ def _(Path, list_bm_variants, mo, results_raw_input):
             available_variants = list_bm_variants(_raw_path)
         except Exception:
             available_variants = [
+                "Threshold150",
+                "Threshold200",
                 "Threshold250",
                 "MinBinSize_5_20",
                 "MinBinSize_25_60",
@@ -790,6 +848,8 @@ def _(Path, list_bm_variants, mo, results_raw_input):
             ]
     else:
         available_variants = [
+            "Threshold150",
+            "Threshold200",
             "Threshold250",
             "MinBinSize_5_20",
             "MinBinSize_25_60",
@@ -798,7 +858,9 @@ def _(Path, list_bm_variants, mo, results_raw_input):
 
     bm_comp_variant_selector = mo.ui.dropdown(
         options=available_variants,
-        value="Threshold250"
+        value="Threshold150"
+        if "Threshold150" in available_variants
+        else "Threshold250"
         if "Threshold250" in available_variants
         else (available_variants[0] if available_variants else ""),
         label="Select BM Variant to Inspect Upstream Normalisations",
@@ -811,7 +873,7 @@ def _(Path, list_bm_variants, mo, results_raw_input):
             bm_comp_variant_selector,
         ]
     )
-    return available_variants, bm_comp_variant_selector
+    return (bm_comp_variant_selector,)
 
 
 @app.cell
@@ -852,11 +914,12 @@ def _(
             )
         except Exception as _e:
             _bm_modes_ui = mo.callout(
-                mo.md(f"⚠️ Could not read modes for variant `{_sel_variant}`: {_e}"), kind="alert"
+                mo.md(f"⚠️ Could not read modes for variant `{_sel_variant}`: {_e}"),
+                kind="danger",
             )
 
     _bm_modes_ui
-    return ax_bm, df_modes, fig_bm, modes_series, top_df
+    return
 
 
 @app.cell
@@ -938,7 +1001,6 @@ def _(
     mo,
     n_smear_slider,
     np,
-    pd,
     plot_combined_posterior,
     plot_delta_table,
     plot_rate_posterior,
@@ -1041,24 +1103,7 @@ def _(
     )
 
     _marginalisation_ui
-    return (
-        deltas_list,
-        fig_comb,
-        fig_dt,
-        fig_rate,
-        half_life_90,
-        mode_nom,
-        mode_smeared,
-        nominal_bc,
-        rate_90,
-        rate_mode,
-        rate_post,
-        results_banner,
-        rng,
-        sigma_left,
-        sigma_right,
-        smeared_post,
-    )
+    return
 
 
 @app.cell
@@ -1069,12 +1114,12 @@ def _(
     load_syst_result,
     mo,
     point_selector,
-    study_dir_input,
+    selected_study_dir,
 ):
     if not has_point_data:
         _inspector_ui = mo.md("")
     else:
-        _sdir = Path(study_dir_input.value)
+        _sdir = Path(selected_study_dir)
         _pid = point_selector.value
         _h5_candidates = [
             _sdir / f"syst_{active_category}_{_pid}.h5",

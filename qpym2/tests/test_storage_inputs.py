@@ -8,11 +8,11 @@ from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
-import pytest
 
 from qpym2.storage.inputs import (
     InputContext,
     SourceSpec,
+    _cache_key,
     build_cut_filters,
     build_shift_defs,
     generate_observed_data,
@@ -21,7 +21,7 @@ from qpym2.storage.inputs import (
 )
 from qpym2.storage.points import parameter_uuid, resolve_parameter_uuids
 from qpym2.storage.schema import build_template_hash_dict
-from qpym2.storage.backend import read_template, read_observed_data, write_observed_data
+from qpym2.storage.backend import read_template, read_observed_data
 from qpym2.utils.hists import HistType
 from qpym2.cfg import Point, load
 
@@ -32,6 +32,23 @@ class DummyHM:
     umax = 1817.0
     threshold = 200.0
     skip_roi = None
+
+
+def test_histogram_cache_key_includes_binning():
+    shared = {
+        "hist_type": HistType.h2uv,
+        "umin": 0.0,
+        "umax": 10.0,
+        "vmin": 0.0,
+        "vmax": 10.0,
+    }
+    hm_1kev = type("HM1", (), {**shared, "bin_size": 1.0, "binsize": 1.0})()
+    hm_5kev = type("HM5", (), {**shared, "bin_size": 5.0, "binsize": 5.0})()
+
+    key_1kev = _cache_key("hist", "mc.root", [], [], histogram_model=hm_1kev)
+    key_5kev = _cache_key("hist", "mc.root", [], [], histogram_model=hm_5kev)
+
+    assert key_1kev != key_5kev
 
 
 def test_build_shift_defs():
@@ -251,7 +268,8 @@ def test_generate_observed_data_roundtrip_and_cache(tmp_path):
     # 1. Unblinded data
     first = generate_observed_data(ctx, tmp_path / 'data.root')
     assert first['written']
-    assert Path(first['path']).name == 'data.h5'
+    assert Path(first['path']).name.startswith('data_')
+    assert Path(first['path']).suffix == '.h5'
 
     # Cache hit on disk
     second = generate_observed_data(ctx, tmp_path / 'data.root')
@@ -264,19 +282,9 @@ def test_generate_observed_data_roundtrip_and_cache(tmp_path):
     assert not meta['blinded']
 
 
-def test_observed_data_with_wrong_cut_metadata_requires_overwrite(tmp_path):
+def test_observed_data_cache_is_keyed_by_co_cut_but_not_ndbd_cutoff(tmp_path):
     input_dir = tmp_path / "input"
     input_dir.mkdir()
-    data_path = input_dir / "data.h5"
-    write_observed_data(
-        data_path,
-        np.array([[1700.0, 50.0]]),
-        metadata={
-            "staging_id": "v1",
-            "blinded": False,
-            "cuts": {"co_cut": "v>150", "ndbd_cutoff": "u>1740"},
-        },
-    )
 
     filters_seen = []
 
@@ -292,22 +300,23 @@ def test_observed_data_with_wrong_cut_metadata_requires_overwrite(tmp_path):
         cuts={"co_cut": "v>150", "ndbd_cutoff": "u>1740"},
         read_evlist=mock_read_evlist,
     )
-    preview = generate_observed_data(
-        replace(ctx, dry_run=True), tmp_path / "data.root"
-    )
-    assert not preview["cached"]
-    assert preview["stale"]
-
-    with pytest.raises(ValueError, match="overwrite=True"):
-        generate_observed_data(ctx, tmp_path / "data.root")
-
-    rebuilt = generate_observed_data(
-        replace(ctx, overwrite=True), tmp_path / "data.root"
-    )
-    assert rebuilt["written"]
+    first = generate_observed_data(ctx, tmp_path / "data.root")
+    assert first["written"]
     assert filters_seen[0][-1] == "v>150"
     assert "u>1740" not in filters_seen[0]
-    assert read_observed_data(data_path)[2]["cuts"] == {"co_cut": "v>150"}
+    assert read_observed_data(first["path"])[2]["cuts"] == {"co_cut": "v>150"}
+
+    other_ndbd_cut = replace(ctx, cuts={"co_cut": "v>150", "ndbd_cutoff": "u>1775"})
+    cached = generate_observed_data(other_ndbd_cut, tmp_path / "data.root")
+    assert cached["cached"]
+    assert cached["path"] == first["path"]
+
+    other_co_cut = replace(ctx, cuts={"co_cut": "v>200", "ndbd_cutoff": "u>1740"})
+    separate = generate_observed_data(
+        replace(other_co_cut, dry_run=True), tmp_path / "data.root"
+    )
+    assert not separate["cached"]
+    assert separate["path"] != first["path"]
 
 
 def test_create_storage_inputs_dry_run():
@@ -334,7 +343,8 @@ def test_create_storage_inputs_dry_run():
     assert 'templates' in manifest
     assert len(manifest['templates']) > 0
     assert 'data' in manifest
-    assert manifest['data']['path'].endswith('data.h5')
+    assert Path(manifest['data']['path']).name.startswith('data_')
+    assert Path(manifest['data']['path']).suffix == '.h5'
     assert not any(t['written'] for t in manifest['templates'].values())
 
     # NDBD has a signal-only cutoff and therefore its own input UUID.

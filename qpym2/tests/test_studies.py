@@ -60,6 +60,28 @@ def _make_cfg(tmp_path: Path) -> Config:
     )
 
 
+def _make_bm_cfg(tmp_path: Path) -> Config:
+    cfg = _make_cfg(tmp_path)
+    model_syst = Model(
+        key="tech_note_250",
+        name="hmu_tech_note_250",
+        roi=(2400.0, 2570.0),
+        threshold=250.0,
+        bin_size=1.0,
+        components=({"name": "co60", "filter_regex": "co60"},),
+    )
+    return Config(
+        paths=cfg.paths,
+        stage=cfg.stage,
+        model_key=cfg.model_key,
+        model=cfg.model,
+        run=cfg.run,
+        model_specs={**cfg.model_specs, model_syst.key: model_syst.to_spec()},
+        co_cuts=cfg.co_cuts,
+        ndbd_cutoffs=cfg.ndbd_cutoffs,
+    )
+
+
 def test_resolve_study_dir(tmp_path):
     """Verify study directory resolution and error handling."""
     study_folder = tmp_path / "my_custom_study"
@@ -326,6 +348,93 @@ def test_study_orchestrator(tmp_path, monkeypatch):
     m_file = study.save_manifest()
     assert m_file.is_file()
     assert m_file == study_dir / "test_orchestrator.manifest"
+
+
+def test_bm_threshold_study_generates_and_checks_both_model_inputs(tmp_path, monkeypatch):
+    """BM threshold inputs include the nominal and alternate-threshold model."""
+    study_dir = tmp_path / "bm_threshold_study"
+    study_dir.mkdir()
+    available_models = {"tech_note_200"}
+    generated_models = []
+
+    def mock_create_inputs(*, model, dry_run, **kwargs):
+        if not dry_run:
+            generated_models.append(model.key)
+            available_models.add(model.key)
+        cached = model.key in available_models
+        return {
+            "input_dir": f"/mock/{model.key}/input",
+            "param_dir": f"/mock/{model.key}",
+            "data": {"path": f"/mock/{model.key}/input/data.h5", "cached": cached},
+            "templates": {
+                model.key: {
+                    "path": f"/mock/{model.key}/input/{model.key}.h5",
+                    "cached": cached,
+                }
+            },
+        }
+
+    monkeypatch.setattr("qpym2.studies.point.create_storage_inputs_for_point", mock_create_inputs)
+    study = Study(
+        name="bm_threshold_study",
+        cfg=_make_bm_cfg(tmp_path),
+        points=[StudyPoint(point_id="p0", task_id=0)],
+        study_dir=study_dir,
+        spec={"syst": {"category": "bm_threshold", "model_key_syst": "tech_note_250"}},
+    )
+
+    before = study.check_inputs()
+    assert bool(before.loc[0, "is_ready"]) is False
+    assert before.loc[0, "required_input_models"] == ["tech_note_200", "tech_note_250"]
+    missing = study.get_missing_inputs()
+    assert missing["p0"] == [
+        "/mock/tech_note_250/input/tech_note_250.h5",
+        "/mock/tech_note_250/input/data.h5",
+    ]
+
+    generated = study.generate_inputs(verbose=False)
+    assert generated_models == ["tech_note_250"]
+    assert generated["p0"]["models"]["tech_note_200"]["status"] == "SKIPPED"
+    assert generated["p0"]["models"]["tech_note_250"]["status"] == "GENERATED"
+    assert bool(study.check_inputs().loc[0, "is_ready"]) is True
+
+    manifest_point = study.to_manifest()["points"][0]
+    assert set(manifest_point["input_models"]) == {"tech_note_200", "tech_note_250"}
+
+
+def test_bm_binning_inputs_only_require_nominal_model(tmp_path, monkeypatch):
+    """BM-binning variants reuse nominal templates and don't require a second model."""
+    study_dir = tmp_path / "bm_binning_study"
+    study_dir.mkdir()
+    calls = []
+
+    def mock_create_inputs(*, model, dry_run, **kwargs):
+        if not dry_run:
+            calls.append(model.key)
+        return {
+            "input_dir": f"/mock/{model.key}/input",
+            "param_dir": f"/mock/{model.key}",
+            "data": {"path": f"/mock/{model.key}/input/data.h5", "cached": True},
+            "templates": {
+                model.key: {
+                    "path": f"/mock/{model.key}/input/{model.key}.h5",
+                    "cached": True,
+                }
+            },
+        }
+
+    monkeypatch.setattr("qpym2.studies.point.create_storage_inputs_for_point", mock_create_inputs)
+    study = Study(
+        name="bm_binning_study",
+        cfg=_make_bm_cfg(tmp_path),
+        points=[StudyPoint(point_id="p0", task_id=0)],
+        study_dir=study_dir,
+        spec={"syst": {"category": "bm_binning"}},
+    )
+
+    assert bool(study.check_inputs().loc[0, "is_ready"]) is True
+    assert study.generate_inputs(verbose=False)["p0"]["status"] == "SKIPPED"
+    assert calls == []
 
 
 def test_study_check_fits_and_collect_results(tmp_path, monkeypatch):

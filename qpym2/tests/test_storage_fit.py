@@ -18,6 +18,7 @@ from qpym2.storage.fits import (
     resolve_fit_template_uuids,
     setup_storage_fit,
 )
+from qpym2.storage.paths import get_data_path, observed_data_key
 
 
 @pytest.fixture
@@ -343,13 +344,17 @@ def _prepare_mock_fit_inputs(storage_ctx):
     stage = storage_ctx["stage"]
     model = storage_ctx["model"]
     run = storage_ctx["run"]
+    point = Point()
 
-    preview = setup_storage_fit(paths, stage, model, Point(), run, dry_run=True)
+    preview = setup_storage_fit(paths, stage, model, point, run, dry_run=True)
     input_dir = preview["input_dir"]
     input_dir.mkdir(parents=True, exist_ok=True)
-    (input_dir / "data.h5").touch()
+    data_cuts = point.resolve_cuts(model)
+    data_cuts.pop("ndbd_cutoff", None)
+    data_key = observed_data_key(stage.version, data_cuts)
+    get_data_path(input_dir, data_key=data_key).touch()
 
-    _, uuid_base, _, uuid_ndbd = resolve_fit_template_uuids(stage, model, Point())
+    _, uuid_base, _, uuid_ndbd = resolve_fit_template_uuids(stage, model, point)
     for src in ("60Co", "238U", "232Th"):
         (input_dir / f"{src}_{uuid_base}.h5").touch()
     (input_dir / f"ndbd_{uuid_ndbd}.h5").touch()

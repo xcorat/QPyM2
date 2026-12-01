@@ -65,6 +65,18 @@ def parse_args():
         help="Check and print fit completion status for all study points",
     )
     parser.add_argument(
+        "--check-fit-validation",
+        action="store_true",
+        default=False,
+        help="Check and print fit-validation toy completion status",
+    )
+    parser.add_argument(
+        "--run-fit-validation",
+        action="store_true",
+        default=False,
+        help="Generate and fit validation toys for all study points",
+    )
+    parser.add_argument(
         "--run-fits",
         action="store_true",
         default=False,
@@ -239,6 +251,12 @@ def parse_args():
         help="Number of MCMC draws per chain (default: from execution profile / study config)",
     )
     parser.add_argument(
+        "--tune",
+        type=int,
+        default=None,
+        help="Number of MCMC tuning steps (default: from execution profile / study config)",
+    )
+    parser.add_argument(
         "-o",
         "--override",
         dest="overrides",
@@ -289,6 +307,7 @@ def main():
         study.generate_inputs(overwrite=args.overwrite_inputs, verbose=args.verbose)
 
     # 3. Print input status report
+    is_validation_mode = args.check_fit_validation or args.run_fit_validation
     is_bias_mode = args.check_bias or args.run_bias or args.collect_bias
     is_sens_mode = args.check_sens or args.run_sens or args.collect_sens
     is_syst_mode = args.check_syst or args.run_syst or args.collect_syst
@@ -296,6 +315,7 @@ def main():
         not args.check_fits
         and not args.run_fits
         and not args.collect_results
+        and not is_validation_mode
         and not is_bias_mode
         and not is_sens_mode
         and not is_syst_mode
@@ -310,13 +330,21 @@ def main():
             force=args.force_fits,
             chains=args.chains,
             draws=args.draws,
+            tune=args.tune,
             prior_width=args.prior_width,
             verbose=args.verbose,
         )
 
     # 5. Check fit completion status if requested
     if args.check_fits or args.run_fits:
-        study.print_fit_status()
+        study.print_fit_status(
+            study.check_fits(
+                prior_width=args.prior_width,
+                chains=args.chains,
+                draws=args.draws,
+                tune=args.tune,
+            )
+        )
 
     # 6. Standard result collection into results.csv
     if args.collect_results or args.run_fits:
@@ -325,6 +353,7 @@ def main():
             prior_width=args.prior_width,
             chains=args.chains,
             draws=args.draws,
+            tune=args.tune,
         )
         print(f"[INFO] Result summary:\n{res_df}")
 
@@ -371,6 +400,26 @@ def main():
     if args.collect_sens or args.run_sens:
         print("[INFO] Collecting sensitivity results and computing summary metrics...")
         study.collect_sens_results(bias_calibration=args.sens_bias_calib, verbose=args.verbose)
+
+    # 12a. Fit-validation toy execution
+    if args.run_fit_validation:
+        print(
+            f"[INFO] Running fit-validation toys across {len(study.points)} points "
+            f"({args.n_toys or study.section('fit_validation').get('n_toys', 200)} toys per point)..."
+        )
+        study.run_fit_validation_toys(
+            n_toys=args.n_toys,
+            seed=args.seed,
+            chains=args.chains,
+            draws=args.draws,
+            tune=args.tune,
+            prior_width=args.prior_width,
+            force=args.force_fits,
+            verbose=True,
+        )
+
+    if args.check_fit_validation or args.run_fit_validation:
+        study.print_fit_validation_status(n_toys=args.n_toys)
 
     # 13. Systematic fit execution if requested
     if args.run_syst:

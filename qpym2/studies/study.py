@@ -5,8 +5,11 @@ coordinates on-demand input generation, fit execution, toy simulations,
 systematics campaigns, and exports study manifests.
 """
 
+from dataclasses import replace
 from datetime import datetime
+import math
 from pathlib import Path
+import time
 from typing import Any, Dict, List, Optional, Union
 import numpy as np
 import pandas as pd
@@ -56,6 +59,75 @@ class Study:
         """Return a shallow dict for a study-specific YAML section (e.g. 'bias', 'syst')."""
         sec = self.spec.get(name)
         return dict(sec) if isinstance(sec, dict) else {}
+
+    def _required_input_models(self, point: StudyPoint) -> List[Any]:
+        """Return all models whose storage inputs are needed by this point."""
+        models = [self.cfg.get_model(point.model_key)]
+        syst = self.section("syst")
+        if str(syst.get("category", "")) == "bm_threshold":
+            model_key_syst = str(syst.get("model_key_syst", "tech_note_250"))
+            syst_model = self.cfg.get_model(model_key_syst)
+            if all(model.key != syst_model.key for model in models):
+                models.append(syst_model)
+        elif str(syst.get("category", "")) in ("bin_size", "template_binning"):
+            nominal_model = models[0]
+            bin_sizes = syst.get("bin_sizes") or [2.0]
+            for bin_size in dict.fromkeys(float(size) for size in bin_sizes):
+                if not math.isfinite(bin_size) or bin_size <= 0:
+                    raise ValueError("Template bin sizes must be finite positive values.")
+                if bin_size == nominal_model.bin_size:
+                    continue
+                key_suffix = f"{bin_size:g}".replace(".", "p").replace("-", "m")
+                models.append(
+                    replace(
+                        nominal_model,
+                        key=f"{nominal_model.key}_bin_size_{key_suffix}",
+                        bin_size=bin_size,
+                    )
+                )
+        return models
+
+    def _check_point_inputs(self, point: StudyPoint) -> Dict[str, Any]:
+        """Check all input sets required to execute this study point."""
+        models = self._required_input_models(point)
+        reports = {
+            model.key: point.check_inputs(self.cfg.paths, self.cfg.stage, model) for model in models
+        }
+        primary = reports[models[0].key]
+        required_ready = all(report.get("is_ready", False) for report in reports.values())
+
+        missing_template_names = []
+        missing_template_paths = []
+        missing_data_paths = []
+        for model_key, report in reports.items():
+            missing_template_names.extend(
+                f"{model_key}:{name}" for name in report.get("missing_template_names", [])
+            )
+            missing_template_paths.extend(report.get("missing_template_paths", []))
+            if not report.get("data_cached", False) and report.get("data_path"):
+                missing_data_paths.append(report["data_path"])
+
+        return {
+            **primary,
+            "required_input_models": list(reports),
+            "input_model_status": {
+                model_key: report.get("status", "MISSING_INPUTS")
+                for model_key, report in reports.items()
+            },
+            "total_templates": sum(report.get("total_templates", 0) for report in reports.values()),
+            "cached_templates": sum(
+                report.get("cached_templates", 0) for report in reports.values()
+            ),
+            "missing_templates": sum(
+                report.get("missing_templates", 0) for report in reports.values()
+            ),
+            "missing_template_names": missing_template_names,
+            "missing_template_paths": missing_template_paths,
+            "missing_data_paths": missing_data_paths,
+            "data_cached": all(report.get("data_cached", False) for report in reports.values()),
+            "is_ready": required_ready,
+            "status": "READY" if required_ready else "MISSING_INPUTS",
+        }
 
     def section_run(
         self,
@@ -132,20 +204,16 @@ class Study:
 
     def check_inputs(self) -> pd.DataFrame:
         """Check existence of all required inputs on disk across all study points."""
-        records = [
-            p.check_inputs(self.cfg.paths, self.cfg.stage, self.cfg.get_model(p.model_key))
-            for p in self.points
-        ]
+        records = [self._check_point_inputs(p) for p in self.points]
         return pd.DataFrame(records)
 
     def get_missing_inputs(self) -> Dict[str, List[str]]:
         """Return a mapping from point_id to list of missing input file paths."""
         missing_by_point = {}
         for p in self.points:
-            report = p.check_inputs(self.cfg.paths, self.cfg.stage, self.cfg.get_model(p.model_key))
+            report = self._check_point_inputs(p)
             missing = list(report.get("missing_template_paths", []))
-            if not report.get("data_cached", False):
-                missing.append(report.get("data_path", ""))
+            missing.extend(report.get("missing_data_paths", []))
             if missing:
                 missing_by_point[p.point_id] = [m for m in missing if m]
 
@@ -168,6 +236,8 @@ class Study:
         display_cols = [
             "task_id",
             "point_id",
+            "required_input_models",
+            "input_model_status",
             "co_shift",
             "co_cut",
             "cached_templates",
@@ -202,24 +272,49 @@ class Study:
         results: Dict[str, Any] = {}
 
         for p in self.points:
-            model = self.cfg.get_model(p.model_key)
-            report = p.check_inputs(self.cfg.paths, self.cfg.stage, model)
-            if not overwrite and report.get("is_ready", False):
+            models = self._required_input_models(p)
+            reports = {
+                model.key: p.check_inputs(self.cfg.paths, self.cfg.stage, model) for model in models
+            }
+            if not overwrite and all(report.get("is_ready", False) for report in reports.values()):
                 if verbose:
                     print(f"[{p.point_id}] Inputs already exist. Skipping.")
-                results[p.point_id] = {"status": "SKIPPED", "cached": True}
+                results[p.point_id] = {
+                    "status": "SKIPPED",
+                    "cached": True,
+                    "models": {
+                        model_key: {"status": "SKIPPED", "cached": True} for model_key in reports
+                    },
+                }
                 continue
 
-            if verbose:
-                print(f"[{p.point_id}] Generating missing inputs...")
-            res = p.generate_inputs(
-                self.cfg.paths,
-                self.cfg.stage,
-                model,
-                overwrite=overwrite,
-                hist_cache=hist_cache,
-            )
-            results[p.point_id] = {"status": "GENERATED", "manifest": res}
+            model_results: Dict[str, Any] = {}
+            for model in models:
+                report = reports[model.key]
+                if not overwrite and report.get("is_ready", False):
+                    model_results[model.key] = {"status": "SKIPPED", "cached": True}
+                    continue
+
+                if verbose:
+                    print(f"[{p.point_id}] Generating inputs for model '{model.key}'...")
+                manifest = p.generate_inputs(
+                    self.cfg.paths,
+                    self.cfg.stage,
+                    model,
+                    overwrite=overwrite,
+                    hist_cache=hist_cache,
+                )
+                model_results[model.key] = {
+                    "status": "GENERATED",
+                    "manifest": manifest,
+                }
+
+            results[p.point_id] = {
+                "status": "GENERATED",
+                "models": model_results,
+                "manifest": model_results[models[0].key].get("manifest")
+                or p.get_required_inputs(self.cfg.paths, self.cfg.stage, models[0]),
+            }
 
         return results
 
@@ -227,9 +322,12 @@ class Study:
         """Serialize study specification, parameters, and expected artifacts to a dict."""
         points_info = []
         for p in self.points:
-            req = p.get_required_inputs(
-                self.cfg.paths, self.cfg.stage, self.cfg.get_model(p.model_key)
-            )
+            input_models = {}
+            for model in self._required_input_models(p):
+                input_models[model.key] = p.get_required_inputs(
+                    self.cfg.paths, self.cfg.stage, model
+                )
+            req = input_models[self.cfg.get_model(p.model_key).key]
             points_info.append(
                 {
                     "point_id": p.point_id,
@@ -243,6 +341,7 @@ class Study:
                     "params": p.params,
                     "data": req.get("data", {}),
                     "templates": req.get("templates", {}),
+                    "input_models": input_models,
                 }
             )
 
@@ -261,6 +360,111 @@ class Study:
         manifest_path = Path(path) if path else (self.study_dir / f"{self.name}.manifest")
         manifest_data = self.to_manifest()
         return write_study_manifest(manifest_path, manifest_data)
+
+    def check_fit_validation_toys(self, n_toys: Optional[int] = None) -> pd.DataFrame:
+        """Check fit-validation toy completion status across all study points."""
+        from qpym2.studies.fit_validation import check_fit_validation_toys
+
+        validation = self.section("fit_validation")
+        target_n = int(n_toys if n_toys is not None else validation.get("n_toys", 200))
+        return pd.DataFrame(
+            [
+                check_fit_validation_toys(point, self.study_dir, n_toys=target_n)
+                for point in self.points
+            ]
+        )
+
+    def print_fit_validation_status(
+        self,
+        df: Optional[pd.DataFrame] = None,
+        n_toys: Optional[int] = None,
+    ) -> None:
+        """Print fit-validation toy completion status and aggregate progress."""
+        validation = self.section("fit_validation")
+        target_n = int(n_toys if n_toys is not None else validation.get("n_toys", 200))
+        status_df = df if df is not None else self.check_fit_validation_toys(target_n)
+        display_cols = [
+            "point_id",
+            "co_cut",
+            "ndbd_cutoff",
+            "co_shift",
+            "n_toys_completed",
+            "n_toys_target",
+            "status",
+        ]
+        available = [column for column in display_cols if column in status_df.columns]
+        print(status_df[available].to_string(index=False))
+        completed = int(status_df["n_toys_completed"].sum()) if not status_df.empty else 0
+        print(f"Fit-validation nfits done: {completed}/{len(self.points) * target_n}")
+
+    def run_fit_validation_toys(
+        self,
+        n_toys: Optional[int] = None,
+        seed: Optional[int] = None,
+        chains: Optional[int] = None,
+        draws: Optional[int] = None,
+        tune: Optional[int] = None,
+        prior_width: Optional[str] = None,
+        mkchain_samples: Optional[int] = None,
+        force: bool = False,
+        verbose: bool = True,
+    ) -> Dict[str, Any]:
+        """Generate and fit validation toys for each point in the study."""
+        from qpym2.studies.fit_validation import (
+            check_fit_validation_toys,
+            run_fit_validation_toys,
+        )
+
+        validation = self.section("fit_validation")
+        target_n = int(n_toys if n_toys is not None else validation.get("n_toys", 200))
+        master_seed = int(seed if seed is not None else validation.get("seed", 42))
+        effective_run = self.section_run(
+            name="fit_validation",
+            chains=chains,
+            draws=draws,
+            tune=tune,
+        )
+        total_fits = len(self.points) * target_n
+        completed_fits = 0
+        campaign_started = time.monotonic()
+        results: Dict[str, Any] = {}
+
+        for point in self.points:
+            status = check_fit_validation_toys(point, self.study_dir, n_toys=target_n)
+            if not force and status["is_completed"]:
+                completed_fits += target_n
+                if verbose:
+                    print(
+                        f"[{point.point_id}] nfits done: {completed_fits}/{total_fits} "
+                        f"(cached; skipping).",
+                        flush=True,
+                    )
+                results[point.point_id] = {"status": "SKIPPED", "path": status["task_csv"]}
+                continue
+
+            model = self.cfg.get_model(point.model_key)
+            output_path = run_fit_validation_toys(
+                point=point,
+                paths=self.cfg.paths,
+                stage=self.cfg.stage,
+                model=model,
+                study_dir=self.study_dir,
+                run=effective_run,
+                n_toys=target_n,
+                seed=master_seed,
+                prior_width=prior_width,
+                mkchain_samples=mkchain_samples,
+                truth_estimator=str(validation.get("truth_estimator", "posterior_mode")),
+                force=force,
+                verbose=verbose,
+                progress_offset=completed_fits,
+                progress_total=total_fits,
+                progress_started_at=campaign_started,
+            )
+            completed_fits += target_n
+            results[point.point_id] = {"status": "COMPLETED", "path": str(output_path)}
+
+        return results
 
     def check_fits(
         self,

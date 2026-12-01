@@ -48,7 +48,7 @@ from qpym2.storage.backend import (
     write_template,
 )
 from qpym2.storage.hasher import compute_input_uuid
-from qpym2.storage.paths import get_data_path, get_template_path
+from qpym2.storage.paths import get_data_path, get_template_path, observed_data_key
 from qpym2.storage.points import (
     NDBDNAME,
     is_co_source,
@@ -103,9 +103,33 @@ def _cache_key(
     fpath: Union[str, Path],
     defs: List[Tuple[str, str]],
     filters: List[str],
+    histogram_model: Optional[Any] = None,
 ) -> Tuple[Any, ...]:
     """Build a hashable in-memory cache key for a reader call."""
-    return (kind, str(fpath), tuple(tuple(d) for d in defs), tuple(filters))
+    key = (kind, str(fpath), tuple(tuple(d) for d in defs), tuple(filters))
+    if histogram_model is not None:
+        hist_fields = (
+            "hist_type",
+            "bin_size",
+            "binsize",
+            "esum_min",
+            "esum_max",
+            "ediff_min",
+            "ediff_max",
+            "e1min",
+            "e1max",
+            "e2min",
+            "e2max",
+            "umin",
+            "umax",
+            "vmin",
+            "vmax",
+        )
+        hist_signature = tuple(
+            (name, repr(getattr(histogram_model, name, None))) for name in hist_fields
+        )
+        key += (hist_signature,)
+    return key
 
 
 def read_cached(
@@ -189,7 +213,7 @@ def generate_source_template(spec: SourceSpec, ctx: InputContext) -> Dict[str, A
         outvars=DEFAULT_OUTVARS,
     )
 
-    key = _cache_key("hist", spec.staging_fpath, defs, filters)
+    key = _cache_key("hist", spec.staging_fpath, defs, filters, histogram_model=ctx.hm)
     read_result = read_cached(
         key,
         ctx.hist_cache,
@@ -232,8 +256,6 @@ def generate_observed_data(
     Returns:
         Dictionary with 'path', 'cached', and 'written'.
     """
-    target_path = get_data_path(ctx.input_dir, blinded=blinded)
-    result = {"path": str(target_path), "cached": False, "written": False}
     cuts = dict(ctx.cuts)
     cuts.pop("ndbd_cutoff", None)
     filters = build_cut_filters(ctx.hm, cuts)
@@ -242,6 +264,9 @@ def generate_observed_data(
         "blinded": bool(blinded),
         "cuts": {k: str(v) for k, v in cuts.items() if v},
     }
+    data_key = observed_data_key(metadata["staging_id"], metadata["cuts"])
+    target_path = get_data_path(ctx.input_dir, blinded=blinded, data_key=data_key)
+    result = {"path": str(target_path), "cached": False, "written": False}
 
     if not ctx.overwrite and data_exists(target_path):
         try:

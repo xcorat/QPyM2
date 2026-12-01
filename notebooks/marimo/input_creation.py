@@ -15,65 +15,49 @@ def _():
     import numpy as np
     import pandas as pd
 
-    from qpym2.cfg.config_builders import (
-        get_comp_cfg,
-        get_data_names,
-        get_fit_data_dir,
-        get_h2uv_model,
-        get_jags_path,
-        get_model_storage_coords,
-        get_staging_dir,
-    )
-    from qpym2.cfg.hydra_adapter import (
-        HydraConfigManager,
-        get_config,
+    from qpym2.cfg.load import (
+        compose_raw,
+        get_default_selections,
+        list_options,
+        load,
         resolve_config_dir,
     )
+    from qpym2.cfg.point import Point
     from qpym2.io.bkg_model import read_jagsh5
     from qpym2.storage.backend import (
-        data_exists,
         read_observed_data,
         read_template,
-        template_exists,
     )
-    from qpym2.storage.hasher import canonical_json, compute_input_uuid
+    from qpym2.storage.hasher import compute_input_uuid
     from qpym2.storage.inputs import (
         create_storage_inputs_for_point,
-        generate_observed_data,
-        generate_source_template,
-        resolve_storage_coords,
     )
     from qpym2.storage.metadata import read_hdf5_metadata
-    from qpym2.storage.paths import (
-        get_data_path,
-        get_input_dir,
-        get_parameter_dir,
-        get_template_path,
-    )
+    from qpym2.storage.points import resolve_storage_dirs, template_params
     from qpym2.storage.schema import build_template_hash_dict
 
     return (
-        HydraConfigManager,
         Path,
         build_template_hash_dict,
+        compose_raw,
         compute_input_uuid,
         create_storage_inputs_for_point,
-        get_config,
-        get_data_names,
-        get_fit_data_dir,
-        get_jags_path,
-        get_staging_dir,
+        get_default_selections,
+        list_options,
+        load,
         json,
         mo,
         np,
         pd,
+        Point,
         plt,
         read_hdf5_metadata,
         read_jagsh5,
         read_observed_data,
         read_template,
+        resolve_storage_dirs,
         resolve_config_dir,
-        resolve_storage_coords,
+        template_params,
         time,
     )
 
@@ -110,7 +94,7 @@ def _(mo, resolve_config_dir):
         [
             mo.md(
                 """
-                # Storage Input Generation & Inspection Workbench (v0.6)
+                # Storage Input Generation & Inspection Workbench (v0.6.1)
 
                 Interactive tool to check, preview, generate, and validate identity-addressed
                 fit inputs according to the modern QPyM2 v0.6 storage architecture.
@@ -129,26 +113,35 @@ def _(mo, resolve_config_dir):
 
 
 @app.cell
-def _(HydraConfigManager, config_dir_input, mo):
-    HydraConfigManager.set_config_dir(config_dir_input.value)
-    _options = HydraConfigManager.list_options()
+def _(config_dir_input, get_default_selections, list_options, mo):
+    _options = list_options(config_dir=config_dir_input.value)
+    _defaults = get_default_selections(config_dir=config_dir_input.value)
+
+    def _preferred(tier, fallback):
+        choices = _options.get(tier, [])
+        candidate = _defaults.get(tier)
+        if candidate in choices:
+            return candidate
+        if fallback in choices:
+            return fallback
+        return choices[0] if choices else fallback
 
     _env_opts = _options.get("environments", ["local"])
     env_dropdown = mo.ui.dropdown(
         options=_env_opts,
-        value="local" if "local" in _env_opts else _env_opts[0],
+        value=_preferred("environment", "local"),
         label="Environment",
     )
     _staging_opts = _options.get("staging", ["default"])
     staging_dropdown = mo.ui.dropdown(
         options=_staging_opts,
-        value="default" if "default" in _staging_opts else _staging_opts[0],
+        value=_preferred("staging", "default"),
         label="Staging tier",
     )
     _analysis_opts = _options.get("analysis", ["base"])
     analysis_dropdown = mo.ui.dropdown(
         options=_analysis_opts,
-        value="base" if "base" in _analysis_opts else _analysis_opts[0],
+        value=_preferred("analysis", "base"),
         label="Analysis",
     )
 
@@ -164,45 +157,57 @@ def _(HydraConfigManager, config_dir_input, mo):
 def _(
     analysis_dropdown,
     config_dir_input,
+    compose_raw,
     env_dropdown,
-    get_config,
     mo,
     staging_dropdown,
 ):
-    cfg = get_config(
+    raw_cfg = compose_raw(
         environment=env_dropdown.value,
         staging=staging_dropdown.value,
         analysis=analysis_dropdown.value,
         config_dir=config_dir_input.value,
     )
 
-    _model_key_opts = list(cfg.models.keys())
+    _model_key_opts = list(raw_cfg.models.keys())
     model_key = mo.ui.dropdown(
         options=_model_key_opts,
-        value="tech_note_200" if "tech_note_200" in _model_key_opts else _model_key_opts[0],
+        value=(
+            str(raw_cfg.default_model)
+            if raw_cfg.get("default_model") in _model_key_opts
+            else _model_key_opts[0]
+        ),
         label="Model entry",
     )
 
     mo.vstack([mo.md("## 1. Model Selection"), mo.hstack([model_key])])
-    return cfg, model_key
+    return model_key
 
 
 @app.cell
 def _(
+    analysis_dropdown,
+    config_dir_input,
+    env_dropdown,
+    load,
     Path,
-    cfg,
-    get_fit_data_dir,
-    get_staging_dir,
     mo,
     model_key,
     pd,
-    resolve_storage_coords,
+    staging_dropdown,
+    resolve_storage_dirs,
 ):
-    coords, h2uv_model, param_dir, input_dir = resolve_storage_coords(
-        cfg, model_key=model_key.value
+    cfg = load(
+        environment=env_dropdown.value,
+        staging=staging_dropdown.value,
+        analysis=analysis_dropdown.value,
+        model_key=model_key.value,
+        config_dir=config_dir_input.value,
     )
-    staging_dir = Path(get_staging_dir(cfg))
-    fit_data_root = get_fit_data_dir(cfg)
+    coords = cfg.model.coords
+    param_dir, input_dir = resolve_storage_dirs(cfg.paths.fit_data, cfg.model)
+    staging_dir = cfg.stage.dir or cfg.paths.staging
+    fit_data_root = cfg.paths.fit_data
 
     coords_summary = pd.DataFrame(
         [
@@ -246,35 +251,29 @@ def _(
             mo.ui.table(coords_summary, selection=None),
         ]
     )
-    return input_dir, param_dir, staging_dir
+    return cfg, input_dir, param_dir, staging_dir
 
 
 @app.cell
 def _(
     Path,
     cfg,
-    get_data_names,
-    get_jags_path,
     mo,
     pd,
     read_jagsh5,
     staging_dir,
 ):
-    jags_fpath = Path(get_jags_path(cfg))
+    jags_fpath = cfg.paths.require("jags")
     try:
-        source_table, source_chain = read_jagsh5(str(jags_fpath))
+        source_table, _source_chain = read_jagsh5(str(jags_fpath))
         jags_status_str = f"Loaded {len(source_table)} MC sources from JAGS table."
-        source_error = None
     except Exception as exc:
         source_table = pd.DataFrame(columns=["fname", "mean", "std", "mode"])
-        source_chain = None
         jags_status_str = f"Error reading JAGS table: {exc}"
-        source_error = str(exc)
 
-    data_names = get_data_names(cfg)
-    unblinded_fpath = staging_dir / f"{data_names[0]}.root"
-    blinded_fpath = staging_dir / f"{data_names[1]}.root"
-    ndbd_fpath = staging_dir / "ndbd.root"
+    unblinded_fpath = staging_dir / cfg.stage.files.data
+    blinded_fpath = staging_dir / cfg.stage.files.data_blinded
+    ndbd_fpath = staging_dir / cfg.stage.files.ndbd
 
     prereq_rows = [
         {
@@ -345,7 +344,7 @@ def _(
 
 @app.cell
 def _(cfg, mo):
-    _co_cut_opts = ["None", *[str(c) for c in getattr(cfg.cuts, "co_cuts", {}).keys()]]
+    _co_cut_opts = ["None", *[str(c) for c in cfg.model.co_cuts]]
     co_cut_dropdown = mo.ui.dropdown(
         options=_co_cut_opts,
         value="gamma10_v150" if "gamma10_v150" in _co_cut_opts else _co_cut_opts[0],
@@ -359,7 +358,7 @@ def _(cfg, mo):
         label="Co-60 energy shift (keV)",
     )
 
-    _ndbd_cut_opts = ["None", *[str(c) for c in getattr(cfg.cuts, "ndbd_cutoff", {}).keys()]]
+    _ndbd_cut_opts = ["None", *[str(c) for c in cfg.model.ndbd_cutoffs]]
     ndbd_cutoff_dropdown = mo.ui.dropdown(
         options=_ndbd_cut_opts,
         value="u1740" if "u1740" in _ndbd_cut_opts else _ndbd_cut_opts[0],
@@ -404,10 +403,10 @@ def _(
     co_shift_dropdown,
     create_storage_inputs_for_point,
     mo,
-    model_key,
     ndbd_cutoff_dropdown,
     ndbd_shift_dropdown,
     pd,
+    Point,
 ):
     _co_cut_val = None if co_cut_dropdown.value == "None" else co_cut_dropdown.value
     _ndbd_cut_val = None if ndbd_cutoff_dropdown.value == "None" else ndbd_cutoff_dropdown.value
@@ -415,14 +414,18 @@ def _(
     _ndbd_shift_val = float(ndbd_shift_dropdown.value)
     _blinded_val = bool(blinded_checkbox.value)
 
-    plan_manifest = create_storage_inputs_for_point(
-        cfg,
-        model_key=model_key.value,
+    _point = Point(
         co_cut=_co_cut_val,
         ndbd_cutoff=_ndbd_cut_val,
         co_shift=_co_shift_val,
         ndbd_shift=_ndbd_shift_val,
         blinded=_blinded_val,
+    )
+    plan_manifest = create_storage_inputs_for_point(
+        paths=cfg.paths,
+        stage=cfg.stage,
+        model=cfg.model,
+        point=_point,
         dry_run=True,
     )
 
@@ -461,7 +464,8 @@ def _(
                     f"**Cache Status:** {cached_count} / {total_inputs} inputs already exist in "
                     f"`{plan_manifest['input_dir']}`.  \n"
                     f"**Shift Isolation:** Varying `co_shift` ({_co_shift_val} keV) only updates "
-                    f"`60Co_<uuid>.h5`. All other background sources retain identical UUIDs and are deduplicated."
+                    f"`60Co_<uuid>.h5`. All other background sources retain identical UUIDs and are deduplicated.  \n"
+                    "**Cut Scope:** `ndbd_cutoff` is applied only to the NDBD signal template."
                 ),
                 kind="info",
             ),
@@ -493,10 +497,10 @@ def _(
     co_shift_dropdown,
     create_storage_inputs_for_point,
     mo,
-    model_key,
     ndbd_cutoff_dropdown,
     ndbd_shift_dropdown,
     overwrite_box,
+    Point,
     run_btn,
     time,
 ):
@@ -507,9 +511,7 @@ def _(
     else:
         _t0 = time.time()
         try:
-            _res = create_storage_inputs_for_point(
-                cfg,
-                model_key=model_key.value,
+            _point = Point(
                 co_cut=None if co_cut_dropdown.value == "None" else co_cut_dropdown.value,
                 ndbd_cutoff=None
                 if ndbd_cutoff_dropdown.value == "None"
@@ -517,6 +519,12 @@ def _(
                 co_shift=float(co_shift_dropdown.value),
                 ndbd_shift=float(ndbd_shift_dropdown.value),
                 blinded=bool(blinded_checkbox.value),
+            )
+            _res = create_storage_inputs_for_point(
+                paths=cfg.paths,
+                stage=cfg.stage,
+                model=cfg.model,
+                point=_point,
                 overwrite=bool(overwrite_box.value),
                 dry_run=False,
             )
@@ -569,13 +577,11 @@ def _(
 ):
     selected_hist_data = None
     selected_edges_data = None
-    selected_meta_data = None
 
     if file_selector.value:
         _target_path = input_dir / file_selector.value
         try:
             _meta = read_hdf5_metadata(_target_path)
-            selected_meta_data = _meta
 
             if "data" in file_selector.value:
                 _data_arr, _edges, _ = read_observed_data(_target_path)
@@ -719,11 +725,14 @@ def _(file_selector, mo, np, plt, selected_edges_data, selected_hist_data):
 def _(
     build_template_hash_dict,
     compute_input_uuid,
+    cfg,
     input_dir,
     mo,
     param_dir,
     pd,
+    Point,
     read_hdf5_metadata,
+    template_params,
 ):
     verification_checks = []
 
@@ -778,18 +787,42 @@ def _(
         }
     )
 
-    # 3. Path routing compliance
-    path_ok = str(input_dir).endswith("/input") and (param_dir / "input" == input_dir)
+    _co_cut = next(iter(cfg.model.co_cuts), "co-cut-check")
+    _point_a = Point(co_cut=_co_cut, ndbd_cutoff="ndbd-cut-check-a")
+    _point_b = Point(co_cut=_co_cut, ndbd_cutoff="ndbd-cut-check-b")
+    _cuts_a = _point_a.resolve_cuts(cfg.model)
+    _cuts_b = _point_b.resolve_cuts(cfg.model)
+    _background_cuts_a = {k: v for k, v in _cuts_a.items() if k != "ndbd_cutoff"}
+    _background_cuts_b = {k: v for k, v in _cuts_b.items() if k != "ndbd_cutoff"}
+    _background_uuid_a = compute_input_uuid(template_params(cfg.stage.version, _background_cuts_a))
+    _background_uuid_b = compute_input_uuid(template_params(cfg.stage.version, _background_cuts_b))
+    _signal_uuid_a = compute_input_uuid(template_params(cfg.stage.version, _cuts_a))
+    _signal_uuid_b = compute_input_uuid(template_params(cfg.stage.version, _cuts_b))
+    cutoff_scope_ok = _background_uuid_a == _background_uuid_b and _signal_uuid_a != _signal_uuid_b
     verification_checks.append(
         {
-            "contract": "3. Path-encoded storage hierarchy compliance",
+            "contract": "3. NDBD cutoff scope",
+            "expectation": "Changing ndbd_cutoff preserves background UUIDs and changes the signal UUID",
+            "result": "Passed" if cutoff_scope_ok else "Failed",
+            "details": (
+                f"Background UUID: {_background_uuid_a}; "
+                f"signal UUIDs: {_signal_uuid_a}, {_signal_uuid_b}"
+            ),
+        }
+    )
+
+    # 4. Path routing compliance
+    path_ok = input_dir.name == "input" and (param_dir / "input" == input_dir)
+    verification_checks.append(
+        {
+            "contract": "4. Path-encoded storage hierarchy compliance",
             "expectation": "Path strictly matches fit_data/roi_.../thr.../.../input/",
             "result": "Passed" if path_ok else "Failed",
             "details": f"input_dir={input_dir.name}",
         }
     )
 
-    # 4. Embedded metadata roundtrip
+    # 5. Embedded metadata roundtrip
     files = list(input_dir.glob("*_*.h5")) if input_dir.is_dir() else []
     if files:
         sample_file = files[0]
@@ -797,7 +830,7 @@ def _(
         has_meta = "component" in meta and "staging_id" in meta
         verification_checks.append(
             {
-                "contract": "4. Embedded HDF5 metadata integrity",
+                "contract": "5. Embedded HDF5 metadata integrity",
                 "expectation": "Template file contains attrs['metadata_json'] with schema keys",
                 "result": "Passed" if has_meta else "Failed",
                 "details": f"Checked {sample_file.name}",
@@ -806,7 +839,7 @@ def _(
     else:
         verification_checks.append(
             {
-                "contract": "4. Embedded HDF5 metadata integrity",
+                "contract": "5. Embedded HDF5 metadata integrity",
                 "expectation": "Template file contains attrs['metadata_json'] with schema keys",
                 "result": "Awaiting generation",
                 "details": "Generate inputs to verify on-disk file",

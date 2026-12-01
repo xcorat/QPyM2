@@ -236,7 +236,6 @@ def _apply_dq_transform(evtrees, scfg, ds, lss_params, ds_start=3601):
         out[comp] = r
     return out
 
-
 def _apply_sscl_transform(evtrees, scfg, ds, lss_params, ds_start=3601, rng=None):
     """Apply sscl (sigma-scaling) transform to all component RDFs.
 
@@ -342,7 +341,6 @@ def build_nominal_mctable(mcfit_table, input_cfg, fit_cfg, ndbd_fname='ndbd.root
     )
 
     return mctable, signal_df
-
 
 def make_lss_mctable(evtrees, mcfit_table, fit_cfg, scfg, ds, lss_params,
                      ds_start=3601, rng=None):
@@ -516,7 +514,6 @@ def make_ndbd_shift_signal_df(evdata_ndbd, ndbd_shift, hm, filters=None):
         {'mchist': [h], 'integral': [float(h.sum())]},
         index=['ndbd'],
     )
-
 
 # ---------------------------------------------------------------------------
 # Generic extra-cut mctable & data builders

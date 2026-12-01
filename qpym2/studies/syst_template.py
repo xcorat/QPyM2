@@ -1,6 +1,6 @@
 """Template binning (bin_size) systematics simulation and collection."""
 
-import math
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple, Union
 
@@ -30,8 +30,6 @@ from qpym2.studies._common import (
 )
 from qpym2.syst.core import compute_deltas
 from qpym2.syst.io import save_syst_result
-from qpym2.utils import TempConfig
-from qpym2.utils.hists import get_empty_hist
 from qpym2.utils.mathy import calc_intervals, get_mode
 
 
@@ -41,8 +39,8 @@ def check_syst_template_binning(
     bin_sizes: Optional[List[float]] = None,
 ) -> Dict[str, Any]:
     """Check completion status of template binning (bin_size) systematic fits."""
-    _sizes = bin_sizes if bin_sizes is not None else [2.0]
-    return check_task_status(
+    _sizes = _normalize_bin_sizes(bin_sizes)
+    status = check_task_status(
         study_dir=study_dir,
         prefix="syst_bin_size",
         point=point,
@@ -51,6 +49,36 @@ def check_syst_template_binning(
         with_h5=True,
         extra_fields={"category": "bin_size", "bin_sizes": _sizes},
     )
+    if status["is_completed"]:
+        task_csv = Path(status["task_csv"])
+        task_h5 = Path(status["task_h5"])
+        try:
+            actual_sizes = pd.read_csv(task_csv)["bin_size"].to_numpy(dtype=float)
+            with h5py.File(task_h5, "r") as h5f:
+                stored_sizes = np.asarray(h5f.attrs["bin_sizes"], dtype=float)
+                template_mode = h5f.attrs.get("template_binning_schema", "")
+            matches = (
+                len(actual_sizes) == len(_sizes)
+                and len(stored_sizes) == len(_sizes)
+                and np.allclose(actual_sizes, _sizes)
+                and np.allclose(stored_sizes, _sizes)
+                and template_mode == "width_specific_storage_v1"
+            )
+        except (KeyError, OSError, ValueError):
+            matches = False
+        status["is_completed"] = bool(matches)
+        status["status"] = "COMPLETED" if matches else "INCOMPLETE"
+    return status
+
+
+def _normalize_bin_sizes(bin_sizes: Optional[List[float]]) -> List[float]:
+    """Validate and normalize a non-empty, unique set of template bin sizes."""
+    sizes = [float(size) for size in (bin_sizes if bin_sizes is not None else [2.0])]
+    if not sizes or any(not np.isfinite(size) or size <= 0 for size in sizes):
+        raise ValueError("Template bin sizes must be finite positive values.")
+    if len(set(sizes)) != len(sizes):
+        raise ValueError("Template bin sizes must not contain duplicates.")
+    return sizes
 
 
 def run_syst_template_binning(
@@ -75,7 +103,7 @@ def run_syst_template_binning(
     spec: Optional[Dict[str, Any]] = None,
 ) -> Tuple[Path, Path]:
     """Execute template likelihood binning fits for coarser bin sizes (e.g. 2.0 or 5.0 keV)."""
-    _sizes = [float(b) for b in (bin_sizes if bin_sizes is not None else [2.0])]
+    _sizes = _normalize_bin_sizes(bin_sizes)
 
     task_csv, task_h5 = get_task_paths(study_dir, "syst_bin_size", point.point_id, with_h5=True)
     assert task_h5 is not None
@@ -103,12 +131,8 @@ def run_syst_template_binning(
         save_trace=save_traces,
     )
 
-    _, input_dir = storage_fits.resolve_storage_dirs(paths.fit_data, model)
-    hm_base = model.h2uv
-    comp_cfg_raw = model.component_dicts()
-
     pt = point.point
-    fit_setup = storage_fits.setup_storage_fit(
+    nominal_setup = storage_fits.setup_storage_fit(
         paths=paths,
         stage=stage,
         model=model,
@@ -116,24 +140,12 @@ def run_syst_template_binning(
         run=eff_run,
         dry_run=False,
     )
-
-    data = fit_setup["data"]
-    nominal_comps = fit_setup["fit_comps"]
+    nominal_comps = nominal_setup["fit_comps"]
+    if nominal_comps is None:
+        raise RuntimeError("Could not assemble nominal fit components for bin-size study.")
     nominal_priors = list(nominal_comps["prior"])
-
-    tpl_uuids, uuid_base, uuid_co, uuid_ndbd = storage_fits.resolve_fit_template_uuids(
-        stage, model, pt
-    )
-
-    mctable, signal_df, _, _ = storage_fits.assemble_fit_components(
-        input_dir=input_dir,
-        jags_fpath=str(paths.require("jags")),
-        comp_cfg=comp_cfg_raw,
-        hm=hm_base,
-        uuid_base=uuid_base,
-        uuid_co=uuid_co,
-        uuid_ndbd=uuid_ndbd,
-    )
+    nominal_names = list(nominal_comps.index)
+    nominal_data = np.asarray(nominal_setup["data"])
 
     popt = load_bias_popt(
         bias_calibration=bias_calibration,
@@ -148,7 +160,6 @@ def run_syst_template_binning(
         traces_dir.mkdir(parents=True, exist_ok=True)
 
     patch_pymc_parallel()
-    import pymc as pm
 
     rows = []
     all_ndbd_samples = []
@@ -158,21 +169,52 @@ def run_syst_template_binning(
         bs_seed = int(seed + point.task_id * 10000 + idx + 1)
         np.random.seed(bs_seed)
 
-        hm_bs = TempConfig(**{k: getattr(hm_base, k) for k in vars(hm_base)})
-        hm_bs.bin_size = bs
-        hm_bs.binsize = bs / math.sqrt(2)
-        _, xedges_bs, yedges_bs = get_empty_hist(hm_bs)
-
-        bkg_comps_bs = m2.make_bkgcomps_table(comp_cfg_raw, mctable, smooth=hm_base.smooth)
-        comps_bs = pd.concat([bkg_comps_bs, signal_df], join="inner")
+        model_bs = model if bs == model.bin_size else replace(model, bin_size=bs)
+        fit_setup = (
+            nominal_setup
+            if model_bs is model
+            else storage_fits.setup_storage_fit(
+                paths=paths,
+                stage=stage,
+                model=model_bs,
+                point=pt,
+                run=eff_run,
+                dry_run=False,
+            )
+        )
+        data = np.asarray(fit_setup["data"])
+        if not np.array_equal(data, nominal_data):
+            raise ValueError(
+                f"Observed event data changed for bin_size={bs}; "
+                "the bin-size variation must keep the event selection fixed."
+            )
+        comps_bs = fit_setup["fit_comps"].copy(deep=True)
+        if list(comps_bs.index) != nominal_names:
+            raise ValueError(
+                f"Component order changed at bin_size={bs}: "
+                f"{list(comps_bs.index)} != {nominal_names}"
+            )
         comps_bs["prior"] = nominal_priors
-        comps_bs["varname"] = comps_bs.index
+        edges_bs = fit_setup["edges"]
+        if edges_bs is None or len(edges_bs) != 2:
+            raise ValueError(f"Missing 2D template edges for bin_size={bs}.")
+        xedges_bs, yedges_bs = (np.asarray(edge) for edge in edges_bs)
+        expected_shape = (len(xedges_bs) - 1, len(yedges_bs) - 1)
+        for component, hist in comps_bs["pdf_hist"].items():
+            if np.asarray(hist).shape != expected_shape:
+                raise ValueError(
+                    f"Template shape mismatch for {component!r} at bin_size={bs}: "
+                    f"{np.asarray(hist).shape} != {expected_shape}. "
+                    "Generate the storage inputs for this bin size."
+                )
 
         if fit_fn is not None:
             trace = fit_fn(data, comps_bs, xedges_bs, yedges_bs)
         else:
             fik_bs = m2.make_fik(comps_bs, data, xedges_bs, yedges_bs)
             model_bs = m2.m2_model(comps_bs, fik_bs)
+            import pymc as pm
+
             with model_bs:
                 trace = pm.sample(
                     draws=eff_run.draws,
@@ -236,6 +278,7 @@ def run_syst_template_binning(
             "point_id": point.point_id,
             "bin_sizes": _sizes,
             "category": "bin_size",
+            "template_binning_schema": "width_specific_storage_v1",
         },
     )
 
@@ -265,6 +308,10 @@ def collect_syst_template_binning(
 
     with h5py.File(task_h5, "r") as h5f:
         ndbd_samples = h5f["ndbd_samples"][:]
+        bin_sizes_list = np.asarray(h5f.attrs["bin_sizes"], dtype=float).tolist()
+
+    if len(ndbd_samples) != len(bin_sizes_list):
+        raise ValueError("Template bin-size task HDF5 has inconsistent sample and bin-size counts.")
 
     nom_post_raw = resolve_nominal_posterior(
         p,
@@ -275,22 +322,30 @@ def collect_syst_template_binning(
         nominal_post=nominal_post,
     )
     if nom_post_raw is None:
-        nom_post_raw = ndbd_samples[0]
+        raise RuntimeError(
+            "A saved nominal fit trace is required to collect template bin-size "
+            "systematics. Run the reference fit with --save-trace first."
+        )
 
     popt = load_bias_popt(calib_dict, study.study_dir, point_id=p.point_id, co_shift=p.co_shift)
 
     nom_bc = apply_bias_correction(nom_post_raw, popt) if popt is not None else nom_post_raw
     mode_nom, lo_nom, hi_nom = calc_intervals([nom_bc], method="hdi")[0]
 
-    bin_sizes_list = (
-        point_df["bin_size"].tolist()
-        if "bin_size" in point_df.columns
-        else [f"bs{i}" for i in range(len(ndbd_samples))]
-    )
+    if "bin_size" not in point_df.columns:
+        raise ValueError("Template bin-size task CSV is missing its bin_size column.")
+    point_df = point_df.set_index("bin_size", drop=False)
+    if point_df.index.has_duplicates:
+        raise ValueError("Template bin-size task CSV contains duplicate bin sizes.")
+    missing_sizes = [size for size in bin_sizes_list if size not in point_df.index]
+    if missing_sizes:
+        raise ValueError(f"Template bin-size task CSV is missing rows for {missing_sizes}.")
+    point_df = point_df.loc[bin_sizes_list].reset_index(drop=True)
     per_bs_deltas = {}
     all_d_left = []
     all_d_right = []
     all_d_mode = []
+    envelope_sizes = []
 
     for bs_idx, bs_val in enumerate(bin_sizes_list):
         bs_post_raw = ndbd_samples[bs_idx]
@@ -306,9 +361,11 @@ def collect_syst_template_binning(
             "mode_syst": float(bs_mode),
             "hdi_syst": [float(bs_lo), float(bs_hi)],
         }
-        all_d_left.append(dl)
-        all_d_right.append(dr)
-        all_d_mode.append(dm)
+        if not np.isclose(float(bs_val), study.cfg.get_model(p.model_key).bin_size):
+            all_d_left.append(dl)
+            all_d_right.append(dr)
+            all_d_mode.append(dm)
+            envelope_sizes.append(float(bs_val))
 
     combined_d_left = float(min(all_d_left)) if all_d_left else 0.0
     combined_d_right = float(max(all_d_right)) if all_d_right else 0.0
@@ -319,6 +376,8 @@ def collect_syst_template_binning(
         "task_id": p.task_id,
         "category": "bin_size",
         "bin_sizes": bin_sizes_list,
+        "reference_bin_size": study.cfg.get_model(p.model_key).bin_size,
+        "envelope_bin_sizes": envelope_sizes,
         "co_shift": p.co_shift,
         "ndbd_shift": p.ndbd_shift,
         "co_cut": str(p.co_cut),

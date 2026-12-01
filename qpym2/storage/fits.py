@@ -26,6 +26,7 @@ from qpym2.storage.paths import (
     get_fit_prefix,
     get_output_dir,
     get_template_path,
+    observed_data_key,
 )
 from qpym2.storage.points import (
     NDBDNAME,
@@ -421,7 +422,15 @@ def setup_storage_fit(
     comp_cfg = model.component_dicts(require=True)
 
     d_reader = read_data_fn or read_observed_data
-    data_path = get_data_path(spec["input_dir"], blinded=bool(point.blinded))
+    data_cuts = dict(point.resolve_cuts(model))
+    data_cuts.pop("ndbd_cutoff", None)
+    data_cuts = {key: str(value) for key, value in data_cuts.items() if value}
+    data_key = observed_data_key(stage.version, data_cuts)
+    data_path = get_data_path(
+        spec["input_dir"],
+        blinded=bool(point.blinded),
+        data_key=data_key,
+    )
     if not data_path.exists():
         raise FileNotFoundError(f"Observed data file not found: {data_path}")
     data_events, edges_data, _ = d_reader(data_path)
