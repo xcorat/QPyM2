@@ -21,14 +21,11 @@ Usage:
 """
 
 import json
-import multiprocessing as mp
-import time
 from pathlib import Path
 
 from qpym2.cfg.load import load
 from qpym2.cfg.point import Point
 from qpym2.run_minimal.utils.output import (
-    append_row,
     csv_columns,
     resolve_output_path,
     write_summary,
@@ -41,12 +38,7 @@ from qpym2.run_minimal.utils.run_utils import (
     sensitivity_hist,
 )
 from qpym2.run_minimal.utils.storage import build_components
-from qpym2.run_minimal.utils.toys import (
-    pending_toy_ids,
-    safe_run,
-    worker_init,
-    worker_run,
-)
+from qpym2.run_minimal.utils.toys import run_toy_batch
 
 
 def main() -> None:
@@ -133,7 +125,6 @@ def main() -> None:
         return
 
     columns = csv_columns(comps)
-    todo = pending_toy_ids(output_path, run_key, p.N_FITS, p.RESUME)
     seeds = make_seeds(p.N_FITS, p.SEED)
 
     state = {
@@ -145,51 +136,25 @@ def main() -> None:
         "seeds": seeds,
         "meta": meta,
         "n_expected_bkg": n_expected_bkg,
+        "toy_mode": "sens",
     }
 
     print(
-        f"[sensitivity] model={cfg.model.key} n_fits={p.N_FITS} todo={len(todo)} "
+        f"[sensitivity] model={cfg.model.key} n_fits={p.N_FITS} "
         f"workers={p.WORKERS} output={output_path}"
     )
-    started = time.perf_counter()
-    n_ok = 0
-    n_failed = 0
-    total = len(todo)
-
-    if p.WORKERS <= 1:
-        for index, toy_id in enumerate(todo, start=1):
-            row = safe_run(toy_id, state, p.FAIL_FAST)
-            append_row(row, output_path, columns)
-            if row["status"] == "ok":
-                n_ok += 1
-                print(
-                    f"[{index}/{total}] toy={toy_id} ndbd_p90={row.get('ndbd_p90', float('nan')):.3f}",
-                    flush=True,
-                )
-            else:
-                n_failed += 1
-                print(f"[{index}/{total}] toy={toy_id} FAILED: {row['error']}", flush=True)
-    else:
-        with mp.Pool(
-            processes=p.WORKERS,
-            initializer=worker_init,
-            initargs=(state, p.FAIL_FAST),
-            maxtasksperchild=p.MAX_TASKS_PER_CHILD,
-        ) as pool:
-            for index, row in enumerate(pool.imap_unordered(worker_run, todo, chunksize=1), start=1):
-                append_row(row, output_path, columns)
-                if row["status"] == "ok":
-                    n_ok += 1
-                    print(
-                        f"[{index}/{total}] toy={row['toy_id']} ndbd_p90={row.get('ndbd_p90', float('nan')):.3f}",
-                        flush=True,
-                    )
-                else:
-                    n_failed += 1
-                    print(f"[{index}/{total}] toy={row['toy_id']} FAILED: {row['error']}", flush=True)
-
-    elapsed = time.perf_counter() - started
-    print(f"[sensitivity] done in {elapsed:.1f}s: {n_ok} ok, {n_failed} failed -> {output_path}")
+    run_toy_batch(
+        label="sensitivity",
+        output_path=output_path,
+        columns=columns,
+        state=state,
+        n_fits=p.N_FITS,
+        run_key=run_key,
+        workers=p.WORKERS,
+        max_tasks_per_child=p.MAX_TASKS_PER_CHILD,
+        fail_fast=p.FAIL_FAST,
+        resume=p.RESUME,
+    )
 
     if p.SAVE_SUMMARY:
         summary = write_summary(output_path, run_key, p.N_FITS)

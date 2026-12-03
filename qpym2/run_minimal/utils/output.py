@@ -111,3 +111,76 @@ def write_summary(path: Path, run_key: str, n_requested: int) -> Dict[str, Any]:
     summary_path = path.parent / f"{path.stem}.summary.json"
     summary_path.write_text(json.dumps(summary, indent=2), encoding="utf-8")
     return summary
+
+
+def write_bias_calibration(path: Path, run_key: str, xmin: float) -> Dict[str, Any]:
+    """Fit ``ndbd_mode = a * ndbd_inj + b`` and write the calibration JSON."""
+    from qpym2.fit.bias import get_bias_from_fitdf
+    from qpym2.io.toys import read_toys_csv
+
+    frame = read_toys_csv(path, type="bias")
+    if "run_key" in frame.columns:
+        frame = frame[frame["run_key"] == run_key]
+
+    calibration: Dict[str, Any] = {
+        "run_key": run_key,
+        "xmin": float(xmin),
+        "n_toys": int(len(frame)),
+    }
+    try:
+        if len(frame) < 2:
+            raise ValueError("not enough bias toys for a calibration fit")
+        popt, pcov = get_bias_from_fitdf(frame, xmin=xmin)
+        calibration.update(
+            {
+                "a": float(popt[0]),
+                "b": float(popt[1]),
+                "a_err": float(np.sqrt(max(pcov[0, 0], 0.0))),
+                "b_err": float(np.sqrt(max(pcov[1, 1], 0.0))),
+                "pcov": pcov.tolist(),
+            }
+        )
+    except Exception as exc:
+        calibration["error"] = repr(exc)
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    output_path = path.parent / f"{path.stem}.bias_calibration.json"
+    output_path.write_text(json.dumps(calibration, indent=2), encoding="utf-8")
+    return calibration
+
+
+def write_validation_summary(path: Path, run_key: str) -> Dict[str, Any]:
+    """Write pull and recovery summary statistics for validation toys."""
+    frame = pd.read_csv(path)
+    if "run_key" in frame.columns:
+        frame = frame[frame["run_key"] == run_key]
+    if "status" in frame.columns:
+        frame = frame[frame["status"] == "ok"]
+
+    pulls = frame["pull"].dropna().to_numpy(dtype=float) if "pull" in frame else np.array([])
+    summary: Dict[str, Any] = {
+        "run_key": run_key,
+        "n_completed": int(len(frame)),
+    }
+    if "ndbd_mode" in frame and "ndbd_inj_" in frame:
+        summary.update(
+            {
+                "ndbd_mode_mean": float(frame["ndbd_mode"].mean()),
+                "ndbd_inj_mean": float(frame["ndbd_inj_"].mean()),
+                "ndbd_bias_mean": float((frame["ndbd_mode"] - frame["ndbd_inj_"]).mean()),
+            }
+        )
+    if pulls.size:
+        summary.update(
+            {
+                "ndbd_pull_mean": float(np.mean(pulls)),
+                "ndbd_pull_std": float(np.std(pulls)),
+                "ndbd_pull_p16": float(np.percentile(pulls, 16)),
+                "ndbd_pull_p84": float(np.percentile(pulls, 84)),
+            }
+        )
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    output_path = path.parent / f"{path.stem}.validation_summary.json"
+    output_path.write_text(json.dumps(summary, indent=2), encoding="utf-8")
+    return summary

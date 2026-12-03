@@ -15,11 +15,16 @@ from qpym2.utils.hists import get_sum_hist
 from .stats import logp_mode, posterior_stats
 
 
+def background_norms(comps: pd.DataFrame) -> np.ndarray:
+    """Return component norms with the signal set to zero."""
+    norms = comps["integral"].to_numpy(dtype=float).copy()
+    norms[list(comps.index).index("ndbd")] = 0.0
+    return norms
+
+
 def sensitivity_hist(comps: pd.DataFrame) -> Tuple[np.ndarray, float]:
     """Return the background-only sum histogram and its expected event count."""
-    norms = comps["integral"].to_numpy(dtype=float).copy()
-    signal_index = list(comps.index).index("ndbd")
-    norms[signal_index] = 0.0
+    norms = background_norms(comps)
     hsum = np.clip(get_sum_hist(comps, norms), 0.0, None)
     n_expected = float(hsum.sum())
     if n_expected <= 0:
@@ -45,6 +50,7 @@ def fit_point(
     seed: int,
     meta: Dict[str, Any],
     n_expected_bkg: float,
+    injected: float = 0.0,
 ) -> Tuple[Dict[str, Any], Any]:
     """Fit one dataset and return the CSV row and the ArviZ trace."""
     started = time.perf_counter()
@@ -73,7 +79,11 @@ def fit_point(
     mode = float(row.get("ndbd_mode", float("nan")))
     upp34 = float(row.get("ndbd_upp34", float("nan")))
     width = upp34 - mode
-    row["pull"] = float(mode / width) if np.isfinite(width) and abs(width) > 1e-12 else 0.0
+    row["pull"] = (
+        float((mode - injected) / width)
+        if np.isfinite(width) and abs(width) > 1e-12
+        else 0.0
+    )
     row["elapsed_s"] = float(time.perf_counter() - started)
     return row, trace
 

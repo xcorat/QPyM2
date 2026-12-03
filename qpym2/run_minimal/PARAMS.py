@@ -50,6 +50,16 @@ MAX_TASKS_PER_CHILD = 25
 FAIL_FAST = False
 SAVE_SUMMARY = True
 
+# Bias toys
+BIAS_MIN = 5.0
+BIAS_MAX = 200.0
+BIAS_XMIN = 15.0
+SAVE_BIAS_CALIBRATION = True
+
+# Validation toys
+REFERENCE_NC = None
+SAVE_VALIDATION_SUMMARY = True
+
 # Regular-fit controls (ignored by the toy runner)
 SAVE_TRACE = True
 
