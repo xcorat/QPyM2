@@ -8,7 +8,7 @@ PyMC Bayesian fits.
 """
 
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import Any, Callable, Dict, List, Optional, Tuple, Union
 import numpy as np
 import pandas as pd
 
@@ -17,7 +17,14 @@ from qpym2.cfg.model import Model, resolve_prior_width
 from qpym2.cfg.point import Point
 from qpym2.cfg.run import Run
 from qpym2.cfg.staging import Staging
-from qpym2.storage.backend import fit_exists, read_observed_data, read_template
+from qpym2.storage.backend import (
+    fit_exists,
+    read_fit,
+    read_fit_edges,
+    read_observed_data,
+    read_template,
+    write_fit,
+)
 from qpym2.storage.hasher import compute_output_uuid
 from qpym2.storage.metadata import read_hdf5_metadata
 from qpym2.storage.paths import (
@@ -306,15 +313,17 @@ def resolve_fit_spec(
     }
 
 
-def _is_fit_cache_valid(
-    fit_prefix: Path,
-    h5_path: Path,
+def is_fit_cache_valid(
+    fit_prefix: Union[str, Path],
     *,
     draws: int,
     chains: int,
+    require_trace: bool = False,
 ) -> bool:
-    if not fit_exists(fit_prefix):
+    """Return True if cached fit artifacts exist, meet draw/chain requirements, and have traces if required."""
+    if not fit_exists(fit_prefix, check_trace=require_trace):
         return False
+    h5_path, _ = fit_artifact_paths(fit_prefix)
     try:
         cached_meta = read_hdf5_metadata(h5_path)
     except (OSError, KeyError, ValueError, TypeError) as exc:
@@ -375,23 +384,24 @@ def setup_storage_fit(
     """
     Orchestrate full setup for a Bayesian fit in the QPyM2 storage architecture.
     """
+    eff_run = run or Run()
     spec = resolve_fit_spec(
         paths,
         stage,
         model,
         point,
-        run,
+        eff_run,
         prior_width=prior_width,
         mkchain_samples=mkchain_samples,
         study_context=study_context,
         model_name=model_name,
     )
 
-    cached = _is_fit_cache_valid(
+    cached = is_fit_cache_valid(
         spec["fit_prefix"],
-        spec["h5_path"],
         draws=spec["mcmc_cfg"]["draws"],
         chains=spec["mcmc_cfg"]["chains"],
+        require_trace=eff_run.save_trace,
     )
 
     result: Dict[str, Any] = {
@@ -486,3 +496,112 @@ def setup_storage_fit(
         edges=edges,
     )
     return result
+
+
+def execute_storage_fit(
+    paths: Layout,
+    stage: Staging,
+    model: Model,
+    point: Point,
+    run: Optional[Run] = None,
+    *,
+    prior_width: Optional[str] = None,
+    mkchain_samples: Optional[int] = None,
+    model_name: str = "m2",
+    seed: Optional[int] = None,
+    force: bool = False,
+    dry_run: bool = False,
+    sample_fn: Optional[Callable[..., Any]] = None,
+) -> Dict[str, Any]:
+    """Execute or reuse a single Bayesian fit in the QPyM2 storage architecture."""
+    eff_run = run or Run()
+    preview = setup_storage_fit(
+        paths=paths,
+        stage=stage,
+        model=model,
+        point=point,
+        run=eff_run,
+        prior_width=prior_width,
+        mkchain_samples=mkchain_samples,
+        model_name=model_name,
+        dry_run=True,
+    )
+
+    output_uuid = preview["output_uuid"]
+    fit_prefix = Path(preview["fit_prefix"])
+    h5_path = Path(preview["h5_path"])
+    nc_path = Path(preview["nc_path"])
+    is_cached = bool(preview["is_cached"])
+
+    if dry_run:
+        return {
+            "status": "dry_run",
+            "output_uuid": output_uuid,
+            "fit_prefix": fit_prefix,
+            "h5_path": h5_path,
+            "nc_path": nc_path,
+            "is_cached": is_cached,
+            "setup": preview,
+        }
+
+    if is_cached and not force:
+        table, trace, data, metadata = read_fit(fit_prefix)
+        return {
+            "status": "cached",
+            "output_uuid": output_uuid,
+            "fit_prefix": fit_prefix,
+            "h5_path": h5_path,
+            "nc_path": nc_path if nc_path.is_file() else None,
+            "table": table,
+            "trace": trace,
+            "data": data,
+            "edges": read_fit_edges(fit_prefix),
+            "metadata": metadata,
+        }
+
+    fit_setup = setup_storage_fit(
+        paths=paths,
+        stage=stage,
+        model=model,
+        point=point,
+        run=eff_run,
+        prior_width=prior_width,
+        mkchain_samples=mkchain_samples,
+        model_name=model_name,
+        dry_run=False,
+    )
+
+    if sample_fn is not None:
+        trace = sample_fn(fit_setup["pymc_model"], eff_run, seed=seed)
+    else:
+        from qpym2.fit import fit as fit_module
+
+        trace = fit_module.sample_m2(fit_setup["pymc_model"], eff_run, seed=seed)
+
+    metadata = dict(fit_setup["fit_params"])
+    if seed is not None:
+        metadata["seed"] = int(seed)
+
+    written_h5, written_nc = write_fit(
+        path_prefix=fit_prefix,
+        table=fit_setup["fit_comps"],
+        trace=trace,
+        data=fit_setup["data"],
+        edges=fit_setup["edges"],
+        metadata=metadata,
+        save_trace=eff_run.save_trace,
+        overwrite=True,
+    )
+
+    return {
+        "status": "completed",
+        "output_uuid": output_uuid,
+        "fit_prefix": fit_prefix,
+        "h5_path": written_h5,
+        "nc_path": written_nc,
+        "table": fit_setup["fit_comps"],
+        "trace": trace,
+        "data": fit_setup["data"],
+        "edges": fit_setup["edges"],
+        "metadata": metadata,
+    }

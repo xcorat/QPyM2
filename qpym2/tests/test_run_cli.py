@@ -8,11 +8,13 @@ from qpym2.run._cli import (
     add_config_args,
     add_fit_args,
     add_model_point_args,
+    add_point_args,
     add_sampler_args,
     load_from_args,
     point_from_args,
     resolve_run_args,
     resolve_sampler_args,
+    sampler_overrides_from_args,
 )
 
 
@@ -156,3 +158,46 @@ def test_load_from_args():
     assert cfg.model.key == "tech_note_250"
     assert cfg.model.threshold == 250.0
     assert cfg.run.chains == 8
+
+
+def test_point_args_and_boolean_optional_sampler_flags():
+    parser = argparse.ArgumentParser()
+    add_config_args(parser)
+    add_fit_args(parser)
+    add_model_point_args(parser)
+    add_point_args(parser, include_suffix=True)
+    add_sampler_args(parser)
+
+    base_run = Run(chains=8, draws=20000, tune=1000, single_core=True, save_trace=True)
+    args = parser.parse_args(
+        [
+            "--staging",
+            "default",
+            "-o",
+            "run.sampler.chains=4",
+            "--blinded",
+            "custom_ds",
+            "--no-save-trace",
+            "--no-single-core",
+            "--co-shift=-0.5",
+        ]
+    )
+    assert args.staging == "default"
+    assert args.overrides == ["run.sampler.chains=4"]
+    assert sampler_overrides_from_args(args) == {"single_core": False, "save_trace": False}
+
+    resolved = resolve_run_args(args, base_run)
+    assert resolved.single_core is False
+    assert resolved.save_trace is False
+
+    pt = point_from_args(args)
+    assert pt.blinded == "custom_ds"
+    assert pt.co_shift == -0.5
+
+    flag_args = parser.parse_args(["--blinded", "--suffix", "d40k"])
+    pt_flag = point_from_args(flag_args)
+    assert pt_flag.blinded is True
+    assert pt_flag.suffix == "d40k"
+
+    cfg = load_from_args(parser.parse_args(["-e", "local", "-o", "run.sampler.chains=4"]))
+    assert cfg.run.chains == 4

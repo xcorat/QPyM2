@@ -21,7 +21,7 @@ from qpym2.storage.inputs import (
 )
 from qpym2.storage.points import parameter_uuid, resolve_parameter_uuids
 from qpym2.storage.schema import build_template_hash_dict
-from qpym2.storage.backend import read_template, read_observed_data
+from qpym2.storage.backend import read_observed_data, read_template, template_exists
 from qpym2.utils.hists import HistType
 from qpym2.cfg import Point, load
 
@@ -355,3 +355,10 @@ def test_create_storage_inputs_dry_run():
     assert len(other_uuids) == 1
     assert co_uuids != other_uuids
     assert uuids['ndbd'] not in other_uuids
+
+
+def test_template_exists_rejects_empty_file(tmp_path):
+    """A zero-byte truncated template file must not count as a cached input."""
+    empty_tpl = tmp_path / "60Co_deadbeef1234.h5"
+    empty_tpl.touch()
+    assert template_exists(empty_tpl) is False

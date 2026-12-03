@@ -14,7 +14,6 @@ import pandas as pd
 from qpym2.storage.metadata import (
     read_hdf5_metadata,
     read_metadata_attrs,
-    write_hdf5_metadata,
     write_metadata_attrs,
 )
 from qpym2.storage.paths import atomic_temp_path, fit_artifact_paths
@@ -176,6 +175,7 @@ def write_fit(
     metadata: Optional[Dict[str, Any]] = None,
     save_trace: bool = False,
     overwrite: bool = False,
+    edges: Optional[Sequence[np.ndarray]] = None,
 ) -> Tuple[Path, Optional[Path]]:
     """
     Write fit results to <path_prefix>.h5 and optionally <path_prefix>.nc.
@@ -188,6 +188,7 @@ def write_fit(
         metadata: Metadata dictionary to persist.
         save_trace: If True, persist trace to <path_prefix>.nc via ArviZ.
         overwrite: Overwrite existing files if True.
+        edges: Optional sequence of histogram bin edge arrays.
 
     Returns:
         Tuple of (h5_path, nc_path_or_None).
@@ -207,8 +208,14 @@ def write_fit(
             s = pd.Series([p for p in data])
             s.to_hdf(tmp_h5, key=DATA_DATASET_KEY, mode="a")
 
-        if metadata:
-            write_hdf5_metadata(tmp_h5, metadata)
+        if edges is not None or metadata:
+            with h5py.File(tmp_h5, "a") as h5f:
+                if edges is not None:
+                    egrp = h5f.create_group(EDGES_GROUP_KEY)
+                    for i, edge in enumerate(edges):
+                        egrp.create_dataset(str(i), data=edge)
+                if metadata:
+                    write_metadata_attrs(h5f, metadata)
 
         if nc_path is not None:
             import arviz as az
@@ -220,6 +227,18 @@ def write_fit(
         os.replace(tmp_h5, h5_path)
 
     return h5_path, nc_path
+
+
+def read_fit_edges(path_prefix: Union[str, Path]) -> Optional[List[np.ndarray]]:
+    """Read persisted histogram bin edges from a fit HDF5 file, or None if absent."""
+    h5_path, _ = fit_artifact_paths(path_prefix)
+    if not h5_path.exists():
+        raise FileNotFoundError(f"Fit HDF5 file not found: {h5_path}")
+    with h5py.File(h5_path, "r") as h5f:
+        if EDGES_GROUP_KEY not in h5f:
+            return None
+        egrp = h5f[EDGES_GROUP_KEY]
+        return [egrp[str(i)][:] for i in sorted(int(k) for k in egrp.keys())]
 
 
 def read_fit(
@@ -260,8 +279,9 @@ def read_fit(
 
 
 def template_exists(path: Union[str, Path]) -> bool:
-    """Check if template HDF5 file exists."""
-    return Path(path).is_file()
+    """Check if template HDF5 file exists and is non-empty."""
+    p = Path(path)
+    return p.is_file() and p.stat().st_size > 0
 
 
 def data_exists(path: Union[str, Path]) -> bool:

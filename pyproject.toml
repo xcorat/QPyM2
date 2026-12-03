@@ -4,6 +4,7 @@
 
 [tool.pytest.ini_options]
 testpaths = ["qpym2"]
+norecursedirs = ["*_bak", ".*"]
 # Default to the pure tests; CI/sandbox runs without NERSC data.
 # Override explicitly with: pytest -m integration
 addopts = "-m 'not integration'"
@@ -15,7 +16,7 @@ markers = [
 target-version = "py310"
 line-length = 100
 respect-gitignore = true
-extend-exclude = ["*.bak", "*.old", "*.remove"]
+extend-exclude = ["*.bak", "*.old", "*.remove", "*_bak"]
 
 [tool.ruff.lint]
 # Conservative: pyflakes + a few pycodestyle error classes. Avoid a noisy

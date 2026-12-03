@@ -11,10 +11,12 @@ import pandas as pd
 import pytest
 
 from qpym2.cfg import Layout, Model, Point, Run, StagedFiles, Staging
-from qpym2.storage.backend import fit_exists, read_fit, write_fit
+from qpym2.storage.backend import fit_exists, read_fit, read_fit_edges, write_fit
 from qpym2.storage.fits import (
     assemble_fit_components,
     build_fit_hash,
+    execute_storage_fit,
+    is_fit_cache_valid,
     resolve_fit_template_uuids,
     setup_storage_fit,
 )
@@ -432,3 +434,143 @@ def test_setup_storage_fit_forwards_model_name_and_no_double_assemble(storage_ct
     assert setup_fit_calls[0]["model_name"] == "m2_binned"
     assert setup_fit_calls[0]["smooth"] == storage_ctx["model"].h2uv.smooth
     assert res["pymc_model"] == "mock_model"
+
+
+def test_fit_edges_roundtrip_and_missing(tmp_path):
+    """Test persisting and reading hist_edges alongside components and metadata."""
+    comps_df = pd.DataFrame({"integral": [10.0, 2.0]}, index=["co60", "ndbd"])
+    edges = [np.array([1.0, 2.0, 3.0]), np.array([10.0, 20.0])]
+
+    legacy_prefix = tmp_path / "fit_legacy"
+    write_fit(legacy_prefix, table=comps_df, metadata={"output_uuid": "legacy"})
+    assert read_fit_edges(legacy_prefix) is None
+
+    edges_prefix = tmp_path / "fit_with_edges"
+    write_fit(edges_prefix, table=comps_df, edges=edges, metadata={"output_uuid": "edges"})
+    loaded = read_fit_edges(edges_prefix)
+    assert loaded is not None
+    assert len(loaded) == 2
+    np.testing.assert_array_equal(loaded[0], edges[0])
+    np.testing.assert_array_equal(loaded[1], edges[1])
+
+    table_read, _, _, meta_read = read_fit(edges_prefix)
+    pd.testing.assert_frame_equal(table_read, comps_df)
+    assert meta_read["output_uuid"] == "edges"
+
+
+def test_is_fit_cache_valid_and_setup_trace_requirement(storage_ctx):
+    """Cache validation enforces both MCMC effort and required trace presence."""
+    paths = storage_ctx["paths"]
+    stage = storage_ctx["stage"]
+    model = storage_ctx["model"]
+    run = storage_ctx["run"]
+
+    preview = setup_storage_fit(
+        paths, stage, model, Point(), run.with_overrides(save_trace=True), dry_run=True
+    )
+    prefix = preview["fit_prefix"]
+    comps_df = pd.DataFrame({"integral": [10.0]}, index=["ndbd"])
+    write_fit(
+        prefix,
+        table=comps_df,
+        metadata={"output_uuid": preview["output_uuid"], "mcmc": {"draws": 20000, "chains": 8}},
+    )
+
+    assert is_fit_cache_valid(prefix, draws=20000, chains=8, require_trace=False) is True
+    assert is_fit_cache_valid(prefix, draws=20000, chains=8, require_trace=True) is False
+    assert (
+        setup_storage_fit(
+            paths, stage, model, Point(), run.with_overrides(save_trace=True), dry_run=True
+        )["is_cached"]
+        is False
+    )
+
+    import arviz as az
+
+    trace = az.from_dict(posterior={"ndbd": [[1.0, 2.0]]})
+    write_fit(
+        prefix,
+        table=comps_df,
+        trace=trace,
+        metadata={"output_uuid": preview["output_uuid"], "mcmc": {"draws": 20000, "chains": 8}},
+        save_trace=True,
+        overwrite=True,
+    )
+    assert is_fit_cache_valid(prefix, draws=20000, chains=8, require_trace=True) is True
+    assert (
+        setup_storage_fit(
+            paths, stage, model, Point(), run.with_overrides(save_trace=True), dry_run=True
+        )["is_cached"]
+        is True
+    )
+
+
+def test_execute_storage_fit_dry_run_cache_hit_and_upgrade(storage_ctx, monkeypatch):
+    """Verify execute_storage_fit skips setup on cache hit, upgrades low-draw cache, and records seed."""
+    import arviz as az
+    from qpym2.storage import fits as storage_fits
+
+    paths = storage_ctx["paths"]
+    stage = storage_ctx["stage"]
+    model = storage_ctx["model"]
+    low_run = storage_ctx["run"].with_overrides(draws=500, chains=2, tune=50, save_trace=True)
+    high_run = storage_ctx["run"].with_overrides(draws=1000, chains=2, tune=50, save_trace=True)
+
+    dry = execute_storage_fit(paths, stage, model, Point(), low_run, dry_run=True)
+    assert dry["status"] == "dry_run"
+    assert dry["is_cached"] is False
+
+    comps_df = pd.DataFrame({"integral": [100.0, 5.0]}, index=["co60", "ndbd"])
+    edges = [np.array([0.0, 1.0]), np.array([0.0, 1.0])]
+    data_ev = np.array([[0.5, 0.5]])
+
+    setup_calls = []
+    real_setup = storage_fits.setup_storage_fit
+
+    def mock_setup(*args, **kwargs):
+        if kwargs.get("dry_run"):
+            return real_setup(*args, **kwargs)
+        setup_calls.append(1)
+        preview = real_setup(*args, **{**kwargs, "dry_run": True})
+        return {
+            **preview,
+            "pymc_model": "mock_pymc_model",
+            "fit_comps": comps_df.copy(),
+            "data": data_ev.copy(),
+            "edges": edges,
+        }
+
+    monkeypatch.setattr(storage_fits, "setup_storage_fit", mock_setup)
+
+    def mock_sample(pymc_model, run_obj, *, seed=None):
+        assert pymc_model == "mock_pymc_model"
+        return az.from_dict(
+            posterior={"co60": [[99.0, 101.0]], "ndbd": [[1.0, 3.0]]},
+            log_likelihood={"pik": [[-10.0, -9.5]]},
+        )
+
+    res1 = execute_storage_fit(paths, stage, model, Point(), low_run, seed=1234, sample_fn=mock_sample)
+    assert res1["status"] == "completed"
+    assert len(setup_calls) == 1
+    assert res1["metadata"]["seed"] == 1234
+    assert res1["output_uuid"] == dry["output_uuid"]
+    assert read_fit_edges(res1["fit_prefix"]) is not None
+
+    monkeypatch.setattr(
+        storage_fits,
+        "load_fit_templates",
+        lambda *a, **k: pytest.fail("load_fit_templates must not be called on cache hit"),
+    )
+    res_cached = execute_storage_fit(paths, stage, model, Point(), low_run, seed=9999)
+    assert res_cached["status"] == "cached"
+    assert len(setup_calls) == 1
+    assert res_cached["edges"] is not None
+
+    res_upgrade = execute_storage_fit(
+        paths, stage, model, Point(), high_run, seed=5678, force=False, sample_fn=mock_sample
+    )
+    assert res_upgrade["status"] == "completed"
+    assert len(setup_calls) == 2
+    assert res_upgrade["metadata"]["mcmc"]["draws"] == 1000
+    assert res_upgrade["metadata"]["seed"] == 5678
+    assert res_upgrade["output_uuid"] == dry["output_uuid"]

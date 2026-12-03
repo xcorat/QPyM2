@@ -1,505 +1,574 @@
-"""
-Pure unit tests for qpym2.studies module (config, points, assembly, study).
+"""Pure unit tests for revamped ``qpym2.studies`` (regular ``type: fit`` workflows)."""
 
-Does not require external NERSC datasets, live ROOT data, or PyROOT.
-"""
-
+import json
 from pathlib import Path
+import sqlite3
+import subprocess
+
+import arviz as az
+import numpy as np
+import pandas as pd
 import pytest
 
-from qpym2.cfg.layout import Layout
-from qpym2.cfg.load import Config
-from qpym2.cfg.model import Model
-from qpym2.cfg.run import Run
-from qpym2.cfg.staging import Staging
-from qpym2.studies.config import (
-    HydraConfigManager,
-    resolve_study_dir,
-    find_study_config_file,
-    load_study,
-    load_study_config,
+from qpym2.run import (
+    run_create_inputs,
+    run_fit,
+    run_study_batch,
+    run_study_collect,
+    run_study_local,
 )
-from qpym2.studies.point import StudyPoint
-from qpym2.studies.assembly import expand_study_points
-from qpym2.studies.study import Study
+from qpym2.storage.backend import write_fit
+from qpym2.storage.inputs import create_storage_inputs_for_point
+from qpym2.studies import (
+    Study,
+    assemble_study,
+    build_study_plan,
+    derive_point_seed,
+    emit_plan_commands,
+    emit_slurm_scripts,
+    load_study,
+    resolve_study_dir,
+    run_plan_local,
+    submit_slurm_scripts,
+)
+from qpym2.studies.config import expand_study_points
 
 
-def _make_cfg(tmp_path: Path) -> Config:
-    paths = Layout(
-        data_root=tmp_path,
-        cuore_data_root=tmp_path / "cuore",
-        staging=tmp_path / "staging",
-        fit=tmp_path / "fit",
-        fit_data=tmp_path / "fit_data",
-        plots=tmp_path / "plots",
-        bm_dir=tmp_path / "bm",
-        bkg_mc=tmp_path / "bkg",
-        ndbd_mc=tmp_path / "ndbd",
-        artifacts=tmp_path / "artifacts",
-        syst=tmp_path / "syst",
-        toys=tmp_path / "toys",
-        jags=tmp_path / "dummy_jags.h5",
+def _write_dummy_jags(jags_path: Path) -> Path:
+    jags_path.parent.mkdir(parents=True, exist_ok=True)
+    chains = pd.DataFrame(
+        {
+            "60Co": [100.0, 102.0, 101.0, 103.0],
+            "238U": [50.0, 51.0, 52.0, 51.0],
+            "232Th": [30.0, 31.0, 32.0, 31.0],
+            "40K": [20.0, 21.0, 22.0, 21.0],
+        }
     )
-    model = Model(
-        key="tech_note_200",
-        name="hmu_tech_note",
-        roi=(2400.0, 2570.0),
-        threshold=200.0,
-        bin_size=2.5,
-        components=({"name": "co60", "filter_regex": "co60"},),
+    mc_data = pd.DataFrame(
+        {
+            "MCName": ["60Co", "238U", "232Th", "40K"],
+            "FileName": ["60Co.root", "238U.root", "232Th.root", "40K.root"],
+        }
     )
-    return Config(
-        paths=paths,
-        stage=Staging(),
-        model_key=model.key,
-        model=model,
-        run=Run(),
-        model_specs={model.key: model.to_spec()},
-        co_cuts={},
-        ndbd_cutoffs={},
-    )
+    chains.to_hdf(str(jags_path), key="MCMC_Chains", mode="w")
+    mc_data.to_hdf(str(jags_path), key="MC_Data", mode="a")
+    return jags_path
 
 
-def _make_bm_cfg(tmp_path: Path) -> Config:
-    cfg = _make_cfg(tmp_path)
-    model_syst = Model(
-        key="tech_note_250",
-        name="hmu_tech_note_250",
-        roi=(2400.0, 2570.0),
-        threshold=250.0,
-        bin_size=1.0,
-        components=({"name": "co60", "filter_regex": "co60"},),
+def _write_fit_study_yaml(
+    study_dir: Path,
+    *,
+    name: str = "unit_fit_study",
+    body: str = "",
+) -> Path:
+    study_dir.mkdir(parents=True, exist_ok=True)
+    text = body or (
+        f"study:\n"
+        f"  name: {name}\n"
+        f"  type: fit\n"
+        f'  description: "Unit test regular fit study"\n\n'
+        f"defaults:\n"
+        f"  environment: local\n"
+        f"  staging: default\n"
+        f"  analysis: base\n"
+        f"  execution_profile: nominal\n"
+        f"  model_key: tech_note_200\n\n"
+        f"reference:\n"
+        f"  model_key: tech_note_200\n"
+        f"  co_cut: gamma10_v150\n"
+        f"  ndbd_cutoff: u1740\n"
+        f"  co_shift: 1.0\n"
+        f"  ndbd_shift: 0.0\n"
+        f"  blinded: false\n"
     )
-    return Config(
-        paths=cfg.paths,
-        stage=cfg.stage,
-        model_key=cfg.model_key,
-        model=cfg.model,
-        run=cfg.run,
-        model_specs={**cfg.model_specs, model_syst.key: model_syst.to_spec()},
-        co_cuts=cfg.co_cuts,
-        ndbd_cutoffs=cfg.ndbd_cutoffs,
-    )
+    yaml_path = study_dir / "study.yaml"
+    yaml_path.write_text(text, encoding="utf-8")
+    return yaml_path
+
+
+def _data_overrides(tmp_path: Path) -> list[str]:
+    data_root = tmp_path / "data_root"
+    jags_path = _write_dummy_jags(data_root / "BM_1ton" / "fit" / "Output" / "default" / "Out.h5")
+    return [
+        f"infrastructure.data_root={data_root}",
+        f"infrastructure.cuore_data_root={data_root}",
+        f"infrastructure.data_files.jags_output={jags_path}",
+    ]
+
+
+def _materialize_inputs_for_plan(cfg, plan) -> None:
+    """Populate real HDF5 templates and observed data for all input tasks without PyROOT."""
+    edges = [np.linspace(1690.0, 1820.0, 5), np.linspace(0.0, 400.0, 5)]
+    dummy_hist = np.full((4, 4), 2.0, dtype=float)
+    dummy_events = np.array([[1730.0, 180.0], [1740.0, 210.0]], dtype=float)
+
+    for task in plan.input_tasks:
+        create_storage_inputs_for_point(
+            paths=cfg.paths,
+            stage=cfg.stage,
+            model=cfg.get_model(task.model_key),
+            point=task.point,
+            overwrite=True,
+            read_hist_fn=lambda *a, **k: (dummy_hist.copy(), *edges),
+            read_evlist_fn=lambda *a, **k: dummy_events.copy(),
+        )
 
 
 def test_resolve_study_dir(tmp_path):
-    """Verify study directory resolution and error handling."""
-    study_folder = tmp_path / "my_custom_study"
-    study_folder.mkdir()
-
-    # Direct path
-    resolved = resolve_study_dir(study_folder)
-    assert resolved == study_folder.resolve()
-
-    # Non-existent path raises FileNotFoundError
+    sdir = tmp_path / "custom_study"
+    sdir.mkdir()
+    assert resolve_study_dir(sdir) == sdir.resolve()
     with pytest.raises(FileNotFoundError):
-        resolve_study_dir(tmp_path / "does_not_exist")
+        resolve_study_dir(tmp_path / "missing_study")
 
 
-def test_find_study_config_file(tmp_path):
-    """Verify primary study configuration file discovery."""
-    study_dir = tmp_path / "test_study"
-    study_dir.mkdir()
+def test_config_validation_rejects_legacy_unknown_and_dual_expansion(tmp_path):
+    ovs = _data_overrides(tmp_path)
 
-    with pytest.raises(FileNotFoundError):
-        find_study_config_file(study_dir)
-
-    cfg_file = study_dir / "study.yaml"
-    cfg_file.write_text("study:\n  name: test\n")
-    assert find_study_config_file(study_dir) == cfg_file
-
-
-def test_load_study_config_and_overrides(tmp_path, monkeypatch):
-    """Verify loading study config with defaults inheritance and OmegaConf merging."""
-    original_get_config = HydraConfigManager.get_config
-    selected_profiles = []
-
-    def capture_execution_profile(**kwargs):
-        selected_profiles.append(kwargs.get("execution_profile"))
-        return original_get_config(**kwargs)
-
-    monkeypatch.setattr(HydraConfigManager, "get_config", capture_execution_profile)
-
-    study_dir = tmp_path / "shift_study"
-    study_dir.mkdir()
-
-    study_yaml = study_dir / "study.yaml"
-    study_yaml.write_text(
-        """
-study:
-  name: shift_study
-  description: "Test study description"
-
-defaults:
-  environment: local
-  staging: default
-  analysis: base
-  execution_profile: nominal
-  models: tech_note
-  model_key: tech_note_200
-
-reference:
-  co_cut: gamma10_v150
-  co_shift: 0.0
-
-sweep:
-  co_shift: [0.0, 0.8, 1.2]
-"""
+    alias_dir = tmp_path / "alias_study"
+    _write_fit_study_yaml(
+        alias_dir,
+        body="study:\n  name: a\n  type: fit\nsweep:\n  co_shifts: [0.0, 0.8]\n",
     )
+    with pytest.raises(ValueError, match="Unsupported legacy key 'co_shifts'"):
+        load_study(alias_dir, overrides=ovs)
 
-    cfg, resolved_dir = load_study_config(study_dir)
-    assert resolved_dir == study_dir.resolve()
-    assert cfg.study.name == "shift_study"
-    assert cfg.study.description == "Test study description"
-    assert cfg.reference.co_shift == 0.0
-    assert list(cfg.sweep.co_shift) == [0.0, 0.8, 1.2]
-
-    # Verify base config was loaded and retained
-    assert cfg.infrastructure.data_root is not None
-    assert cfg.staging.version is not None
-
-    typed_cfg, spec, study_resolved = load_study(study_dir)
-    assert study_resolved == study_dir.resolve()
-    assert typed_cfg.model.key == "tech_note_200"
-    assert spec["study"]["name"] == "shift_study"
-    assert cfg.run.sampler.chains == 8
-    assert selected_profiles == ["nominal", "nominal"]
-
-
-def test_study_config_auxiliary_yaml_overrides(tmp_path):
-    """Verify auxiliary YAML files in study directory override base settings."""
-    study_dir = tmp_path / "aux_study"
-    study_dir.mkdir()
-
-    (study_dir / "study.yaml").write_text(
-        """
-study:
-  name: aux_study
-defaults:
-  environment: local
-"""
+    models_alias = tmp_path / "models_alias"
+    _write_fit_study_yaml(
+        models_alias,
+        body="study:\n  name: a\n  type: fit\ndefaults:\n  models: tech_note_200\n",
     )
+    with pytest.raises(ValueError, match="Unsupported legacy key 'models'"):
+        load_study(models_alias, overrides=ovs)
 
-    # Auxiliary override file
-    (study_dir / "cuts_override.yaml").write_text(
-        """
-reference:
-  custom_cut_key: "custom_value"
-"""
+    save_traces_alias = tmp_path / "traces_alias"
+    _write_fit_study_yaml(
+        save_traces_alias,
+        body="study:\n  name: a\n  type: fit\nfit:\n  save_traces: true\n",
     )
+    with pytest.raises(ValueError, match="Unsupported legacy key 'save_traces'"):
+        load_study(save_traces_alias, overrides=ovs)
 
-    cfg, _ = load_study_config(study_dir)
-    assert cfg.reference.custom_cut_key == "custom_value"
+    unknown_key = tmp_path / "unknown_key"
+    _write_fit_study_yaml(
+        unknown_key,
+        body="study:\n  name: a\n  type: fit\nextra_block:\n  foo: 1\n",
+    )
+    with pytest.raises(ValueError, match="Unknown key 'extra_block'"):
+        load_study(unknown_key, overrides=ovs)
+
+    dual_dir = tmp_path / "dual"
+    _write_fit_study_yaml(
+        dual_dir,
+        body=(
+            "study:\n  name: a\n  type: fit\n"
+            "sweep:\n  co_shift: [0.0, 0.8]\n"
+            "points:\n  - co_shift: 1.0\n"
+        ),
+    )
+    with pytest.raises(ValueError, match="not both"):
+        load_study(dual_dir, overrides=ovs)
+
+    for future_type in ("toy", "syst", "combine"):
+        fdir = tmp_path / f"future_{future_type}"
+        _write_fit_study_yaml(fdir, body=f"study:\n  name: f\n  type: {future_type}\n")
+        with pytest.raises(NotImplementedError):
+            load_study(fdir, overrides=ovs)
+
+    bad_type = tmp_path / "bad_type"
+    _write_fit_study_yaml(bad_type, body="study:\n  name: b\n  type: unknown_kind\n")
+    with pytest.raises(ValueError, match="Unknown study.type"):
+        load_study(bad_type, overrides=ovs)
 
 
-def test_expand_study_points_nominal():
-    """Verify single baseline point expansion when sweep is empty."""
-    ref = {
-        "co_cut": "gamma10_v150",
-        "ndbd_cutoff": "u1740",
-        "co_shift": 0.5,
-        "blinded": False,
-    }
-
-    points = expand_study_points(reference=ref, sweep=None)
-    assert len(points) == 1
-    p = points[0]
-    assert p.point_id == "nominal"
-    assert p.task_id == 0
-    assert p.co_cut == "gamma10_v150"
-    assert p.co_shift == 0.5
-    assert p.blinded is False
-
-
-def test_expand_study_points_cartesian():
-    """Verify multi-axis Cartesian sweep expansion."""
-    ref = {
-        "co_cut": "gamma10_v150",
-        "ndbd_cutoff": "u1740",
-        "co_shift": 0.0,
-        "blinded": False,
-    }
-    sweep = {
-        "co_shift": [0.0, 0.8],
-        "co_cuts": ["gamma10_v150", "v150"],
-    }
-
-    points = expand_study_points(reference=ref, sweep=sweep)
-    assert len(points) == 4
-
-    p_ids = [p.point_id for p in points]
-    assert len(set(p_ids)) == 4
-
-    # Verify task_id assignment
-    for i, p in enumerate(points):
-        assert p.task_id == i
-
-    # Verify parameter combinations
-    combos = [(p.co_shift, p.co_cut) for p in points]
-    expected = [
-        (0.0, "gamma10_v150"),
-        (0.0, "v150"),
-        (0.8, "gamma10_v150"),
-        (0.8, "v150"),
+def test_load_study_overrides_and_run_precedence(tmp_path):
+    """Verify struct-safe override splitting and strict Run precedence."""
+    sdir = tmp_path / "prec_study"
+    _write_fit_study_yaml(
+        sdir,
+        body=(
+            "study:\n"
+            "  name: prec_study\n"
+            "  type: fit\n"
+            "defaults:\n"
+            "  environment: local\n"
+            "  analysis: base\n"
+            "  execution_profile: nominal\n"
+            "  model_key: tech_note_200\n"
+            "reference:\n"
+            "  co_cut: gamma10_v150\n"
+            "  ndbd_cutoff: u1740\n"
+            "  co_shift: 1.0\n"
+            "fit:\n"
+            "  chains: 4\n"
+            "  save_trace: true\n"
+        ),
+    )
+    ovs = _data_overrides(tmp_path) + [
+        "reference.co_shift=0.8",
+        "run.sampler.draws=5000",
     ]
-    assert combos == expected
+    study = assemble_study(sdir, overrides=ovs)
+
+    assert study.spec.reference.point.co_shift == 0.8
+    assert study.spec.hydra_overrides == tuple(ovs[:3] + ["run.sampler.draws=5000"])
+    # execution_profiles (draws=5000, tune=1000) < fit: (chains=4, save_trace=True) < CLI
+    plan_default = study.plan()
+    assert plan_default.effective_run.chains == 4
+    assert plan_default.effective_run.draws == 5000
+    assert plan_default.effective_run.tune == 1000
+    assert plan_default.effective_run.save_trace is True
+
+    plan_cli = study.plan(chains=2, save_trace=False)
+    assert plan_cli.effective_run.chains == 2
+    assert plan_cli.effective_run.draws == 5000
+    assert plan_cli.effective_run.save_trace is False
 
 
-def test_study_point_check_inputs(tmp_path, monkeypatch):
-    """Verify StudyPoint.check_inputs calculates readiness metrics properly."""
-    point = StudyPoint(
-        point_id="p0_shift0.8",
-        task_id=0,
-        co_shift=0.8,
+def test_expand_points_order_independent_id_seed_and_explicit():
+    ref = {"model_key": "tech_note_200", "co_cut": "gamma10_v150", "co_shift": 0.0}
+
+    _, nom_pts = expand_study_points(ref)
+    assert len(nom_pts) == 1
+    assert nom_pts[0].point_id == "nominal"
+
+    _, pts_ab = expand_study_points(
+        ref, sweep={"co_shift": [0.0, 0.8], "co_cut": ["v150", "gamma10_v150"]}
     )
-
-    mock_manifest = {
-        "input_dir": "/mock/input",
-        "param_dir": "/mock/param",
-        "data": {"path": "/mock/input/data.h5", "cached": True},
-        "templates": {
-            "sourceA": {"path": "/mock/input/sourceA_123.h5", "cached": True},
-            "sourceB": {"path": "/mock/input/sourceB_456.h5", "cached": False},
-        },
-    }
-
-    monkeypatch.setattr(
-        "qpym2.studies.point.create_storage_inputs_for_point",
-        lambda **kwargs: mock_manifest,
+    _, pts_ba = expand_study_points(
+        ref, sweep={"co_cut": ["v150", "gamma10_v150"], "co_shift": [0.0, 0.8]}
     )
-
-    cfg = _make_cfg(tmp_path)
-    report = point.check_inputs(cfg.paths, cfg.stage, cfg.model)
-
-    assert report["point_id"] == "p0_shift0.8"
-    assert report["total_templates"] == 2
-    assert report["cached_templates"] == 1
-    assert report["missing_templates"] == 1
-    assert report["missing_template_names"] == ["sourceB"]
-    assert report["missing_template_paths"] == ["/mock/input/sourceB_456.h5"]
-    assert report["data_cached"] is True
-    assert report["is_ready"] is False
-    assert report["status"] == "MISSING_INPUTS"
-
-
-def test_study_orchestrator(tmp_path, monkeypatch):
-    """Verify Study check_inputs, missing inputs tracking, and manifest serialization."""
-    study_dir = tmp_path / "study_run"
-    study_dir.mkdir()
-
-    points = [
-        StudyPoint(point_id="p0", task_id=0, co_shift=0.0),
-        StudyPoint(point_id="p1", task_id=1, co_shift=0.8),
+    assert [p.point_id for p in pts_ab] == [p.point_id for p in pts_ba]
+    assert [derive_point_seed(123, p.point_id) for p in pts_ab] == [
+        derive_point_seed(123, p.point_id) for p in pts_ba
     ]
 
-    mock_manifests = {
-        0.0: {
-            "input_dir": "/mock/input",
-            "param_dir": "/mock/param",
-            "data": {"path": "/mock/input/data.h5", "cached": True},
-            "templates": {
-                "s1": {"path": "/mock/input/s1.h5", "cached": True},
-            },
-        },
-        0.8: {
-            "input_dir": "/mock/input",
-            "param_dir": "/mock/param",
-            "data": {"path": "/mock/input/data.h5", "cached": False},
-            "templates": {
-                "s1": {"path": "/mock/input/s1.h5", "cached": False},
-            },
-        },
-    }
+    # Arbitrary expression gets sanitized and hash-disambiguated
+    _, expr_pts = expand_study_points(ref, sweep={"co_cut": ["v>150 && e1>100"]})
+    assert "/" not in expr_pts[0].point_id
+    assert ">" not in expr_pts[0].point_id
+
+    # Explicit points list
+    _, exp_pts = expand_study_points(
+        ref,
+        explicit_points=[
+            {"co_shift": -0.5, "suffix": "neg"},
+            {"co_shift": 1.0, "blinded": "ds_alt"},
+        ],
+    )
+    assert len(exp_pts) == 2
+    assert exp_pts[0].point.co_shift == -0.5
+    assert exp_pts[1].point.blinded == "ds_alt"
+
+    # Duplicate point rejected
+    with pytest.raises(ValueError, match="Duplicate"):
+        expand_study_points(ref, sweep={"co_shift": [0.0, 0.0]})
+
+
+def test_build_study_plan_dedup_cache_manifest_and_cli_roundtrip(tmp_path):
+    """Verify input deduplication, cache states, manifest UTC timestamp, and CLI round-trip."""
+    sdir = tmp_path / "plan_study"
+    _write_fit_study_yaml(
+        sdir,
+        body=(
+            "study:\n"
+            "  name: plan_study\n"
+            "  type: fit\n"
+            "defaults:\n"
+            "  environment: local\n"
+            "  analysis: base\n"
+            "  execution_profile: nominal\n"
+            "  model_key: tech_note_200\n"
+            "reference:\n"
+            "  model_key: tech_note_200\n"
+            "  co_cut: gamma10_v150\n"
+            "  ndbd_cutoff: u1740\n"
+            "  co_shift: 0.0\n"
+            "points:\n"
+            "  - co_shift: -0.5\n"
+            "    suffix: pass_a\n"
+            "  - co_shift: -0.5\n"
+            "    suffix: pass_b\n"
+            "  - co_shift: 0.8\n"
+            "fit:\n"
+            "  chains: 2\n"
+            "  draws: 200\n"
+            "  tune: 20\n"
+            "  save_trace: true\n"
+            "  seed: 77\n"
+        ),
+    )
+    cfg, spec, _ = load_study(sdir, overrides=_data_overrides(tmp_path))
+    plan = build_study_plan(cfg, spec)
+
+    # First two points differ only in suffix -> deduplicated to 2 input tasks for 3 fit tasks
+    assert len(plan.points) == 3
+    assert len(plan.input_tasks) == 2
+    assert len(plan.fit_tasks) == 3
+    assert all(t.status == "PENDING" for t in plan.input_tasks)
+    assert all(t.status == "PENDING" for t in plan.fit_tasks)
+
+    # CLI command round-trip parsing (including negative co_shift)
+    for in_task in plan.input_tasks:
+        parsed = run_create_inputs.parse_args(list(in_task.command[3:]))
+        assert parsed.model_key == in_task.model_key
+        assert parsed.co_shift == in_task.point.co_shift
+    for fit_task in plan.fit_tasks:
+        parsed = run_fit.parse_args(list(fit_task.command[3:]))
+        assert parsed.model_key == fit_task.model_key
+        assert parsed.co_shift == fit_task.point.co_shift
+        assert parsed.suffix == fit_task.point.suffix
+        assert parsed.chains == 2
+        assert parsed.draws == 200
+        assert parsed.save_trace is True
+        assert parsed.seed == fit_task.seed
+
+    # Materialize inputs -> input tasks become CACHED
+    _materialize_inputs_for_plan(cfg, plan)
+    plan_after_in = build_study_plan(cfg, spec)
+    assert all(t.status == "CACHED" for t in plan_after_in.input_tasks)
+
+    # Write a low-draw / traceless fit for task 0 -> STALE; valid fit with trace for task 1 -> CACHED
+    f0 = plan_after_in.fit_tasks[0]
+    f1 = plan_after_in.fit_tasks[1]
+    comps_df = pd.DataFrame({"integral": [10.0, 2.0]}, index=["co60", "ndbd"])
+    write_fit(
+        f0.metadata["fit_prefix"],
+        table=comps_df,
+        metadata={"output_uuid": f0.metadata["output_uuid"], "mcmc": {"draws": 50, "chains": 2}},
+    )
+    trace1 = az.from_dict(
+        posterior={"co60": [[9.0, 11.0]], "ndbd": [[1.0, 3.0]]},
+        log_likelihood={"pik": [[-5.0, -4.5]]},
+    )
+    write_fit(
+        f1.metadata["fit_prefix"],
+        table=comps_df,
+        trace=trace1,
+        metadata={"output_uuid": f1.metadata["output_uuid"], "mcmc": {"draws": 200, "chains": 2}},
+        save_trace=True,
+    )
+
+    plan_mixed = build_study_plan(cfg, spec)
+    assert [t.status for t in plan_mixed.fit_tasks] == ["STALE", "CACHED", "PENDING"]
+    assert [t.task_id for t in plan_mixed.pending_tasks("fits")] == [
+        f0.task_id,
+        plan_mixed.fit_tasks[2].task_id,
+    ]
+    assert len(plan_mixed.pending_tasks("fits", force=True)) == 3
+
+    manifest = plan_mixed.to_manifest_dict()
+    assert manifest["created_at"].endswith("+00:00")
+    assert manifest["effective_run"]["save_trace"] is True
+    assert set(manifest["stages"]) == {"inputs", "fits"}
+
+    study = Study(cfg=cfg, spec=spec, study_dir=sdir)
+    mpath = study.save_manifest()
+    assert mpath.is_file()
+    saved_manifest = json.loads(mpath.read_text(encoding="utf-8"))
+    assert saved_manifest["study_name"] == "plan_study"
+
+
+def test_run_plan_local_shared_cache_fail_fast_and_collect(tmp_path, monkeypatch):
+    """Test local execution, shared hist_cache, missing-inputs guard, and collect_fits."""
+    sdir = tmp_path / "exec_study"
+    _write_fit_study_yaml(
+        sdir,
+        body=(
+            "study:\n"
+            "  name: exec_study\n"
+            "  type: fit\n"
+            "defaults:\n"
+            "  environment: local\n"
+            "  analysis: base\n"
+            "  execution_profile: nominal\n"
+            "  model_key: tech_note_200\n"
+            "reference:\n"
+            "  model_key: tech_note_200\n"
+            "  co_cut: gamma10_v150\n"
+            "  ndbd_cutoff: u1740\n"
+            "sweep:\n"
+            "  co_shift: [0.0, 0.8]\n"
+            "fit:\n"
+            "  chains: 2\n"
+            "  draws: 100\n"
+            "  tune: 10\n"
+            "  save_trace: true\n"
+            "  seed: 101\n"
+        ),
+    )
+    study = assemble_study(sdir, overrides=_data_overrides(tmp_path))
+    plan = study.plan()
+
+    # Running fits before inputs must fail fast
+    with pytest.raises(RuntimeError, match="required inputs are missing"):
+        run_plan_local(study.cfg, study.spec, plan, stages=("fits",))
+
+    # Spy on hist_cache passed to create_storage_inputs_for_point
+    seen_caches = []
+
+    def mock_create_inputs(**kwargs):
+        seen_caches.append(kwargs["hist_cache"])
+        edges = [np.linspace(1690.0, 1820.0, 5), np.linspace(0.0, 400.0, 5)]
+        return create_storage_inputs_for_point(
+            **{
+                **kwargs,
+                "read_hist_fn": lambda *a, **k: (np.ones((4, 4), dtype=float), *edges),
+                "read_evlist_fn": lambda *a, **k: np.array([[1730.0, 180.0]], dtype=float),
+            }
+        )
 
     monkeypatch.setattr(
-        "qpym2.studies.point.create_storage_inputs_for_point",
-        lambda **kwargs: mock_manifests[kwargs["point"].co_shift],
+        "qpym2.studies.executor.create_storage_inputs_for_point",
+        mock_create_inputs,
     )
 
-    study = Study(
-        name="test_orchestrator",
-        cfg=_make_cfg(tmp_path),
-        points=points,
-        study_dir=study_dir,
-        description="Test orchestrator unit test",
-    )
+    from qpym2.storage import fits as storage_fits
 
-    assert len(study) == 2
+    real_setup = storage_fits.setup_storage_fit
+    comps_df = pd.DataFrame({"integral": [120.0, 4.0]}, index=["co60", "ndbd"])
+    edges = [np.linspace(1690.0, 1820.0, 5), np.linspace(0.0, 400.0, 5)]
 
-    # Test check_inputs DataFrame
-    df = study.check_inputs()
+    def mock_setup(*args, **kwargs):
+        if kwargs.get("dry_run"):
+            return real_setup(*args, **kwargs)
+        preview = real_setup(*args, **{**kwargs, "dry_run": True})
+        return {
+            **preview,
+            "pymc_model": "mock_pymc",
+            "fit_comps": comps_df.copy(),
+            "data": np.array([[1730.0, 180.0]], dtype=float),
+            "edges": edges,
+        }
+
+    monkeypatch.setattr(storage_fits, "setup_storage_fit", mock_setup)
+
+    seen_seeds = []
+
+    def mock_sample(pymc_model, run_obj, *, seed=None):
+        seen_seeds.append(seed)
+        return az.from_dict(
+            posterior={"co60": [[118.0, 122.0]], "ndbd": [[1.0, 3.0]]},
+            log_likelihood={"pik": [[-12.0, -11.0]]},
+            sample_stats={"diverging": [[False, False]]},
+        )
+
+    exec_res = study.run(sample_fn=mock_sample)
+    assert len(seen_caches) == 2
+    assert seen_caches[0] is seen_caches[1]
+    assert all(r["status"] == "completed" for r in exec_res["fits"].values())
+    assert seen_seeds == [t.seed for t in plan.fit_tasks]
+
+    # Collect results into results.csv and SQLite
+    df = study.collect()
     assert len(df) == 2
-    assert bool(df.loc[0, "is_ready"]) is True
-    assert bool(df.loc[1, "is_ready"]) is False
+    assert set(df["point_id"]) == {p.point_id for p in study.points}
+    assert "ndbd_mean" in df.columns
+    assert "co60_integral" in df.columns
+    assert "n_divergences" in df.columns
+    assert (study.paths["results_csv"]).is_file()
 
-    # Test missing inputs dictionary
-    missing = study.get_missing_inputs()
-    assert "p0" not in missing
-    assert "p1" in missing
-    assert "/mock/input/s1.h5" in missing["p1"]
-    assert "/mock/input/data.h5" in missing["p1"]
+    with sqlite3.connect(study.paths["sqlite"]) as conn:
+        rows = conn.execute(
+            "SELECT point_id, study_name, roi_dir, thr_dir, coord_bin_dir, output_uuid, status, summary_json "
+            "FROM study_points ORDER BY task_id"
+        ).fetchall()
+    assert len(rows) == 2
+    for idx, row in enumerate(rows):
+        assert row[0] == study.points[idx].point_id
+        assert row[1] == "exec_study"
+        assert row[2] == "roi_2400_2570"
+        assert row[3] == "thr200"
+        assert row[4] == "h2uv_b2.5"
+        assert row[5] == plan.fit_tasks[idx].metadata["output_uuid"]
+        assert row[6] == "completed"
+        summary_payload = json.loads(row[7])
+        assert summary_payload["point_id"] == study.points[idx].point_id
 
-    # Test manifest export
-    m_dict = study.to_manifest()
-    assert m_dict["study_name"] == "test_orchestrator"
-    assert m_dict["n_points"] == 2
 
-    # Test save manifest file
-    m_file = study.save_manifest()
-    assert m_file.is_file()
-    assert m_file == study_dir / "test_orchestrator.manifest"
-
-
-def test_bm_threshold_study_generates_and_checks_both_model_inputs(tmp_path, monkeypatch):
-    """BM threshold inputs include the nominal and alternate-threshold model."""
-    study_dir = tmp_path / "bm_threshold_study"
-    study_dir.mkdir()
-    available_models = {"tech_note_200"}
-    generated_models = []
-
-    def mock_create_inputs(*, model, dry_run, **kwargs):
-        if not dry_run:
-            generated_models.append(model.key)
-            available_models.add(model.key)
-        cached = model.key in available_models
-        return {
-            "input_dir": f"/mock/{model.key}/input",
-            "param_dir": f"/mock/{model.key}",
-            "data": {"path": f"/mock/{model.key}/input/data.h5", "cached": cached},
-            "templates": {
-                model.key: {
-                    "path": f"/mock/{model.key}/input/{model.key}.h5",
-                    "cached": cached,
-                }
-            },
-        }
-
-    monkeypatch.setattr("qpym2.studies.point.create_storage_inputs_for_point", mock_create_inputs)
-    study = Study(
-        name="bm_threshold_study",
-        cfg=_make_bm_cfg(tmp_path),
-        points=[StudyPoint(point_id="p0", task_id=0)],
-        study_dir=study_dir,
-        spec={"syst": {"category": "bm_threshold", "model_key_syst": "tech_note_250"}},
+def test_emit_slurm_scripts_and_submit(tmp_path):
+    """Verify batch task lists, SLURM directives, submit_all.sh, and afterok chaining."""
+    sdir = tmp_path / "batch_study"
+    _write_fit_study_yaml(
+        sdir,
+        body=(
+            "study:\n"
+            "  name: batch_study\n"
+            "  type: fit\n"
+            "defaults:\n"
+            "  environment: local\n"
+            "  analysis: base\n"
+            "  execution_profile: nominal\n"
+            "  model_key: tech_note_200\n"
+            "sweep:\n"
+            "  co_shift: [0.0, 0.8]\n"
+            "fit:\n"
+            "  save_trace: true\n"
+        ),
     )
+    cfg, spec, _ = load_study(sdir, overrides=_data_overrides(tmp_path))
+    plan = build_study_plan(cfg, spec)
 
-    before = study.check_inputs()
-    assert bool(before.loc[0, "is_ready"]) is False
-    assert before.loc[0, "required_input_models"] == ["tech_note_200", "tech_note_250"]
-    missing = study.get_missing_inputs()
-    assert missing["p0"] == [
-        "/mock/tech_note_250/input/tech_note_250.h5",
-        "/mock/tech_note_250/input/data.h5",
-    ]
+    task_files = emit_plan_commands(plan)
+    assert set(task_files) == {"inputs", "fits"}
+    assert len(task_files["inputs"].read_text(encoding="utf-8").splitlines()) == 2
+    assert len(task_files["fits"].read_text(encoding="utf-8").splitlines()) == 2
 
-    generated = study.generate_inputs(verbose=False)
-    assert generated_models == ["tech_note_250"]
-    assert generated["p0"]["models"]["tech_note_200"]["status"] == "SKIPPED"
-    assert generated["p0"]["models"]["tech_note_250"]["status"] == "GENERATED"
-    assert bool(study.check_inputs().loc[0, "is_ready"]) is True
+    scripts = emit_slurm_scripts(cfg, plan)
+    assert list(scripts) == ["inputs", "fits"]
+    in_slurm = scripts["inputs"].read_text(encoding="utf-8")
+    fit_slurm = scripts["fits"].read_text(encoding="utf-8")
+    assert "#SBATCH --array=1-2" in in_slurm
+    assert "#SBATCH --array=1-2" in fit_slurm
+    assert "#SBATCH -A m2812" in fit_slurm
 
-    manifest_point = study.to_manifest()["points"][0]
-    assert set(manifest_point["input_models"]) == {"tech_note_200", "tech_note_250"}
+    submit_all = (sdir / "batch" / "submit_all.sh").read_text(encoding="utf-8")
+    assert "--dependency=afterok:${JID_0}" in submit_all
+    assert "run_study_collect" in submit_all
+
+    seen_cmds = []
+    fake_ids = iter(["1001", "1002"])
+
+    def mock_sbatch(cmd, **kwargs):
+        seen_cmds.append(cmd)
+        return subprocess.CompletedProcess(cmd, 0, stdout=next(fake_ids) + "\n", stderr="")
+
+    submitted = submit_slurm_scripts(scripts, run_cmd=mock_sbatch)
+    assert submitted == {"inputs": "1001", "fits": "1002"}
+    assert seen_cmds[0][:2] == ["sbatch", "--parsable"]
+    assert "--dependency=afterok:1001" in seen_cmds[1]
 
 
-def test_bm_binning_inputs_only_require_nominal_model(tmp_path, monkeypatch):
-    """BM-binning variants reuse nominal templates and don't require a second model."""
-    study_dir = tmp_path / "bm_binning_study"
-    study_dir.mkdir()
-    calls = []
-
-    def mock_create_inputs(*, model, dry_run, **kwargs):
-        if not dry_run:
-            calls.append(model.key)
-        return {
-            "input_dir": f"/mock/{model.key}/input",
-            "param_dir": f"/mock/{model.key}",
-            "data": {"path": f"/mock/{model.key}/input/data.h5", "cached": True},
-            "templates": {
-                model.key: {
-                    "path": f"/mock/{model.key}/input/{model.key}.h5",
-                    "cached": True,
-                }
-            },
-        }
-
-    monkeypatch.setattr("qpym2.studies.point.create_storage_inputs_for_point", mock_create_inputs)
-    study = Study(
-        name="bm_binning_study",
-        cfg=_make_bm_cfg(tmp_path),
-        points=[StudyPoint(point_id="p0", task_id=0)],
-        study_dir=study_dir,
-        spec={"syst": {"category": "bm_binning"}},
+def test_cli_runners_smoke(tmp_path, capsys):
+    """Smoke test run_study_local --plan, run_study_batch, and run_study_collect --strict."""
+    sdir = tmp_path / "cli_study"
+    _write_fit_study_yaml(
+        sdir,
+        body=(
+            "study:\n"
+            "  name: cli_study\n"
+            "  type: fit\n"
+            "defaults:\n"
+            "  environment: local\n"
+            "  analysis: base\n"
+            "  execution_profile: nominal\n"
+            "  model_key: tech_note_200\n"
+            "fit:\n"
+            "  save_trace: true\n"
+        ),
     )
+    ovs = _data_overrides(tmp_path)
+    ov_flags = [arg for ov in ovs for arg in ("-o", ov)]
 
-    assert bool(study.check_inputs().loc[0, "is_ready"]) is True
-    assert study.generate_inputs(verbose=False)["p0"]["status"] == "SKIPPED"
-    assert calls == []
+    run_study_local.main(["-s", str(sdir), *ov_flags, "--plan", "--save-manifest"])
+    out = capsys.readouterr().out
+    assert "Study: cli_study" in out
+    assert (sdir / "cli_study.manifest").is_file()
 
+    run_study_batch.main(["-s", str(sdir), *ov_flags])
+    assert (sdir / "batch" / "inputs.slurm").is_file()
+    assert (sdir / "batch" / "fits.slurm").is_file()
 
-def test_study_check_fits_and_collect_results(tmp_path, monkeypatch):
-    """Verify Study check_fits and collect_results aggregation into results.csv and SQLite."""
-    import pandas as pd
-    from qpym2.storage.backend import write_fit
-
-    study_dir = tmp_path / "fit_study"
-    study_dir.mkdir()
-
-    p0 = StudyPoint(point_id="p0", task_id=0, co_shift=0.0)
-    p1 = StudyPoint(point_id="p1", task_id=1, co_shift=0.8)
-
-    prefix_p0 = study_dir / "fit_out00000000"
-    prefix_p1 = study_dir / "fit_out11111111"
-
-    # Write mock fit for p0
-    comps = pd.DataFrame({"integral": [100.0, 5.0]}, index=["co60", "ndbd"])
-    write_fit(prefix_p0, table=comps, trace=None, data=None, metadata={"output_uuid": "out00000000"})
-
-    # Monkeypatch get_fit_spec on points
-    monkeypatch.setattr(
-        p0,
-        "get_fit_spec",
-        lambda *args, **kwargs: {
-            "output_uuid": "out00000000",
-            "fit_prefix": str(prefix_p0),
-            "h5_path": str(prefix_p0.with_suffix(".h5")),
-            "nc_path": str(prefix_p0.with_suffix(".nc")),
-            "output_dir": str(study_dir),
-        },
-    )
-    monkeypatch.setattr(
-        p1,
-        "get_fit_spec",
-        lambda *args, **kwargs: {
-            "output_uuid": "out11111111",
-            "fit_prefix": str(prefix_p1),
-            "h5_path": str(prefix_p1.with_suffix(".h5")),
-            "nc_path": str(prefix_p1.with_suffix(".nc")),
-            "output_dir": str(study_dir),
-        },
-    )
-
-    study = Study(
-        name="test_fits",
-        cfg=_make_cfg(tmp_path),
-        points=[p0, p1],
-        study_dir=study_dir,
-    )
-
-    # 1. Check fits status
-    status_df = study.check_fits()
-    assert bool(status_df.loc[0, "is_fitted"]) is True
-    assert status_df.loc[0, "status"] == "FITTED"
-    assert bool(status_df.loc[1, "is_fitted"]) is False
-    assert status_df.loc[1, "status"] == "PENDING_FIT"
-
-    # 2. Collect results for completed point
-    results_df = study.collect_results()
-    assert len(results_df) == 1
-    assert results_df.loc[0, "point_id"] == "p0"
-    assert results_df.loc[0, "output_uuid"] == "out00000000"
-    assert results_df.loc[0, "co60_integral"] == 100.0
-
-    # Verify results.csv and SQLite DB exist
-    assert (study_dir / "results.csv").is_file()
-    assert (study_dir / "test_fits.sqlite").is_file()
+    with pytest.raises(SystemExit) as exc:
+        run_study_collect.main(["-s", str(sdir), *ov_flags, "--strict"])
+    assert exc.value.code == 1

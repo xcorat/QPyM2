@@ -74,3 +74,24 @@ def run_fit(model, single_core=False, **kwargs):
         # az.plot_trace(trace)
         
     return trace
+
+
+def sample_m2(pymc_model, run, *, seed=None, **extra_kwargs):
+    """Run ``pm.sample`` on a compiled PyMC model using a typed ``Run`` profile."""
+    kwargs = {
+        "draws": int(run.draws),
+        "chains": int(run.chains),
+        "tune": int(run.tune),
+        "target_accept": float(run.target_accept),
+        "return_inferencedata": True,
+        "idata_kwargs": {"log_likelihood": True},
+        "progressbar": False,
+    }
+    if run.single_core:
+        kwargs["cores"] = 1
+    if seed is not None:
+        kwargs["random_seed"] = int(seed)
+    kwargs.update(extra_kwargs)
+
+    with pymc_model:
+        return pm.sample(**kwargs)

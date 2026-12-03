@@ -1,0 +1,25 @@
+study:
+  name: example_fit_study
+  type: fit
+  description: "Regular Bayesian fits across the Co-60 energy shift grid"
+
+defaults:
+  environment: local
+  staging: default
+  analysis: base
+  execution_profile: nominal
+  model_key: tech_note_200
+
+reference:
+  model_key: tech_note_200
+  co_cut: gamma10_v150
+  ndbd_cutoff: u1740
+  co_shift: 1.0
+  ndbd_shift: 0.0
+  blinded: false
+
+sweep:
+  co_shift: [0.0, 0.3, 0.5, 0.8, 1.0, 1.2, 1.5, 1.8, 2.0]
+
+fit:
+  save_trace: true
