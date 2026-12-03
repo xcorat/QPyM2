@@ -198,14 +198,64 @@ A minimal campaign can look like this:
 
 ```text
 studies/reference_sensitivity/
+├── study.yaml
+├── PARAMS.py
+├── jobs/
+│   └── sens/
+│       ├── co_shift_0/PARAMS.py
+│       └── co_shift_0.8/PARAMS.py
 ├── tasks/
-│   ├── sens_co_shift_0.0/PARAMS.py
-│   ├── sens_co_shift_0.8/PARAMS.py
 │   ├── toys_sens_co_shift_0.0.csv
 │   └── toys_sens_co_shift_0.8.csv
+├── batch/
+│   ├── sens_params.txt
+│   ├── sens.slurm
+│   └── sens_manifest.json
 ├── sens_summary.json
 ├── results.csv
 └── reference_sensitivity.sqlite
+```
+
+## Generating toy jobs for SLURM
+
+The minimal task generator expands a toy study's `study.yaml` into one params
+file per physics point and a SLURM array. It does **not** create storage inputs:
+toy runners read the existing HDF5 inputs through the same storage paths used
+by studies.
+
+The study type selects the runner by default (`sens`, `bias`, or `validation`):
+
+```bash
+python -m qpym2.run_minimal.generate_tasks \
+    --study-dir studies/example_sens_study
+sbatch studies/example_sens_study/batch/sens.slurm
+```
+
+Or select another supported runner explicitly:
+
+```bash
+python -m qpym2.run_minimal.generate_tasks \
+    --study-dir studies/example_sens_study --runner bias
+```
+
+Use `--plan` to preview task paths without writing files, `--array-limit N` to
+cap simultaneous array elements, and `--force` to replace conflicting
+generated files. The generator creates a base `PARAMS.py` at the study root
+only when one does not already exist. Per-point params under `jobs/<runner>/`
+inherit that base and set a unique, mode-qualified `POINT_ID`; toy CSVs remain
+under `tasks/`.
+
+Each array element runs the full configured `n_toys` batch for one physics
+point. It uses `WORKERS = 1` and `SINGLE_CORE = True`; array concurrency provides
+parallelism across points. Do not submit multiple elements writing to the same
+CSV. Validation jobs require the reference trace to already exist.
+
+The generated `<runner>_submit.sh` submits only that array. There is no input
+job or dependency chain. After arrays finish, collect outputs with:
+
+```bash
+python -m qpym2.run_minimal.collect_study \
+    --study-dir studies/example_sens_study
 ```
 
 ## Collecting results
@@ -238,9 +288,9 @@ Task rows are indexed by `point_id`, so set `POINT_ID` explicitly for every task
 
 The minimal runners are execution-focused:
 
-- no `study.yaml` parsing or sweep expansion,
+- a lightweight `study.yaml` loader expands toy-runner sweeps,
 - no dependency planning or cache-status DAG,
-- no automatic SLURM array generation.
+- SLURM arrays are generated for minimal toy runners only.
 
 They reuse:
 
@@ -249,13 +299,11 @@ They reuse:
 - `qpym2.storage.fits` for fit UUIDs and cache paths,
 - `qpym2.fit` / `qpym2.models` for sampling.
 
-For a campaign, the intended split is:
+For a minimal toy campaign, the intended split is:
 
-1. generate one `PARAMS.py` per task from a sweep,
-2. run the matching minimal runner for each task,
+1. generate one inherited `PARAMS.py` per physics point,
+2. submit the selected toy-runner array,
 3. collect the per-task CSVs with `collect_study_results`.
-
-SLURM task-list and array generation is not part of this package yet.
 
 ## Notes and limitations
 

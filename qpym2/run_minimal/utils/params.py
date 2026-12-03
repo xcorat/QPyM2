@@ -64,6 +64,12 @@ def validate_params(p: Any) -> Any:
     return p
 
 
+def inherit_params(path: Union[str, Path]) -> dict:
+    """Load values from a base params file for a generated task params file."""
+    values = runpy.run_path(str(Path(path).expanduser().resolve()))
+    return {key: value for key, value in values.items() if not key.startswith("__")}
+
+
 def load_params(
     default_path: Optional[Union[str, Path]] = None,
     *,
