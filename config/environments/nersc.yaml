@@ -7,7 +7,7 @@ defaults:
   - base
 
 infrastructure:
-  data_root: "/global/cfs/projectdirs/cuore/scratch/xcorat/data"
+  data_root: "/global/cfs/projectdirs/cuore/scratch/xcorat/data/M2v6"
   cuore_data_root: "/global/cfs/projectdirs/cuore/scratch/xcorat/data"
   directories:
     bm_dir: "BM_1ton"
