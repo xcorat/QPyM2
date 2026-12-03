@@ -7,7 +7,8 @@ executing systematic, toy/sensitivity/bias studies and rate marginalisation.
 ## Overview
 
 The v0.6 pipeline uses deterministic geometry- and UUID-encoded storage under
-`fit_data/` and declarative `study.yaml` workflows orchestrated by `run_study`:
+`fit_data/` and declarative `study.yaml` workflows orchestrated by the split
+study runners `run_study_local`, `run_study_batch`, and `run_study_collect`:
 
 ```
 raw ROOT ─► staging/*.root ─► fit_data/<coords>/input/*.h5 ─► fit_data/<coords>/output/fit_<UUID>.h5/.nc ─► studies/<name>/...
@@ -64,16 +65,26 @@ source activate.sh
 python -m qpym2.run.run_create_staging -e local
 
 # 2. Preview / generate source templates and observed data for a fit point
-python -m qpym2.run.run_create_storage_inputs -e local -a base -m tech_note_200 \
+python -m qpym2.run.run_create_inputs -e local -a base -m tech_note_200 \
     --co-cut gamma10_v150 --ndbd-cutoff u1740 --co-shifts 0.0 0.8 1.0 1.2 --dry-run
 
 # 3. Preview / run a single Bayesian storage fit
-python -m qpym2.run.run_single_storage_fit -e local -a base -m tech_note_200 \
+python -m qpym2.run.run_fit -e local -a base -m tech_note_200 \
     --co-shift 0.8 --dry-run
 
-# 4. Inspect and run a declarative study
-python -m qpym2.run.run_study --study-dir studies/example_co_shift --check-inputs
+# 4. Inspect and run a declarative study locally
+python -m qpym2.run.run_study_local -s studies/example_fit_study --plan
+python -m qpym2.run.run_study_local -s studies/example_fit_study --collect
+
+# 5. Or emit/submit SLURM arrays for the same plan, then collect results
+python -m qpym2.run.run_study_batch -s studies/example_fit_study --submit
+python -m qpym2.run.run_study_collect -s studies/example_fit_study --strict
 ```
+
+Only `type: fit` studies are currently loadable; the other `studies/example_*`
+directories are legacy campaign configs that the current study loader rejects.
+Both `run_create_inputs` and `run_fit` default `-m` to `default`, so pass
+`-m tech_note_200` (or your configured model key) explicitly.
 
 In Python, resolve configuration once at the entry point via `qpym2.cfg.load()`:
 
