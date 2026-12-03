@@ -1,0 +1,8 @@
+"""Minimal, self-contained QPyM2 runners (no storage/study layers).
+
+- ``run_fit``: regular observed-data fit
+- ``run_toy_sens``: background-only sensitivity toys
+
+Both runners load parameters into ``p`` from ``PARAMS.py`` unless
+``QPYM2_PARAMS`` points to an external params file.
+"""
