@@ -11,10 +11,16 @@ A task-specific file should normally start with::
 
     from qpym2.run_minimal.PARAMS import *
 
-and then override only the values that differ.  Output CSVs and traces are
-written next to the selected params file (that file's directory), so no output
-path needs to be configured here.  Input generation writes HDF5 files under
-``cfg.paths.fit_data``.
+and then override only the values that differ.  Outputs follow the same layout
+as ``qpym2.studies`` / ``qpym2.storage``:
+
+- regular fits: ``<fit_data>/<roi>/<thr>/<coord>/output/fit_<UUID>.csv`` (+ ``.nc``)
+- toys: ``<study_dir>/tasks/toys_<mode>_<point_id>.csv``
+
+Set ``STUDY_DIR`` or ``STUDY_NAME`` to select the study root, ``POINT_ID`` and
+``TASK_ID`` for bookkeeping, and ``OUTPUT_DIR`` / ``OUTPUT_CSV`` to override the
+resolved location.  Relative output paths resolve against the params file
+directory.  Input generation writes HDF5 files under ``cfg.paths.fit_data``.
 """
 
 # Config tiers
@@ -36,6 +42,14 @@ SKIP_ROI = None
 BLINDED = False
 PRIOR_WIDTH = None
 MKCHAIN_SAMPLES = None
+
+# Output layout (aligned with qpym2.studies / qpym2.storage)
+STUDY_NAME = None
+STUDY_DIR = None
+POINT_ID = None
+TASK_ID = None
+OUTPUT_DIR = None
+OUTPUT_CSV = None
 
 # Run controls
 SEED = 42

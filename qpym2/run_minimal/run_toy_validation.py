@@ -9,8 +9,8 @@ Parameters are loaded into ``p`` from ``PARAMS.py`` next to this file, unless
 from ``p.REFERENCE_NC`` when set, otherwise from the canonical storage fit path.
 
 Output:
-    - ``validation_<model>_<run_key>.csv`` next to the selected params file
-    - optional ``<stem>.validation_summary.json``
+    - ``<study_dir>/tasks/fit_validation_<point_id>.csv``
+    - ``<study_dir>/validation_summary.json`` (or a per-run summary next to the CSV)
 
 Usage:
     python -m qpym2.run_minimal.run_toy_validation
@@ -23,7 +23,8 @@ from qpym2.cfg.load import load
 from qpym2.cfg.point import Point
 from qpym2.run_minimal.utils.output import (
     csv_columns,
-    resolve_output_path,
+    resolve_point_id,
+    resolve_run_outputs,
     write_validation_summary,
 )
 from qpym2.run_minimal.utils.params import load_params, resolve_config_dir
@@ -115,6 +116,17 @@ def main() -> None:
         seed=p.SEED,
         run=run,
     )
+    point_id = resolve_point_id(p)
+    outputs = resolve_run_outputs(
+        cfg,
+        p,
+        mode="validation",
+        point=point,
+        run=run,
+        prior_width=fit_inputs.prior_width,
+        mkchain_samples=fit_inputs.mkchain_samples,
+    )
+    output_path = outputs.csv_path
     meta = build_meta(
         run_key=run_key,
         run_type="validation",
@@ -125,9 +137,8 @@ def main() -> None:
         seed=p.SEED,
         run=run,
         ndbd_inj=None,
-    )
-    output_path = resolve_output_path(
-        cfg, run_key, prefix="validation", base_dir=p.params_dir
+        task_id=p.TASK_ID,
+        point_id=point_id,
     )
 
     if p.DRY_RUN:
@@ -144,6 +155,8 @@ def main() -> None:
         print(f"[dry-run] expected background events={n_expected_bkg:.2f}")
         print(f"[dry-run] input_dir={fit_inputs.input_dir}")
         print(f"[dry-run] data_path={fit_inputs.data_path}")
+        print(f"[dry-run] study_dir={outputs.study_dir} point_id={point_id}")
+        print(f"[dry-run] output_dir={outputs.output_dir}")
         print(f"[dry-run] output={output_path}")
         print(comps[["integral", "prior"]].to_string())
         return
@@ -182,7 +195,14 @@ def main() -> None:
     )
 
     if p.SAVE_VALIDATION_SUMMARY:
-        summary = write_validation_summary(output_path, run_key)
+        summary = write_validation_summary(
+            output_path,
+            run_key,
+            study_dir=outputs.study_dir,
+            point_id=point_id,
+            task_id=p.TASK_ID,
+            meta=meta,
+        )
         print(f"[validation] summary: {json.dumps(summary, indent=2)}")
 
 

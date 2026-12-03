@@ -238,9 +238,15 @@ def collect_study_results(
         for _, row in merged_df.iterrows():
             raw_uuid = row.get("output_uuid")
             raw_task_id = row.get("task_id")
+            raw_point_id = row.get("point_id")
             out_uuid = None if pd.isna(raw_uuid) else str(raw_uuid)
             task_id_val = None if pd.isna(raw_task_id) else raw_task_id
-            point_id = out_uuid or (str(task_id_val) if task_id_val is not None else "")
+            point_id_val = (
+                None if raw_point_id is None or pd.isna(raw_point_id) else str(raw_point_id)
+            )
+            point_id = (
+                point_id_val or out_uuid or (str(task_id_val) if task_id_val is not None else "")
+            )
             if point_id:
                 points_to_record.append(
                     {

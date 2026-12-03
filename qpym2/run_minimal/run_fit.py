@@ -17,8 +17,8 @@ Inputs:
     - staged ROOT data and MC files (``cfg.stage.dir``)
 
 Output:
-    - ``fit_<model>_<run_key>.csv`` next to the selected params file
-    - optional ``<stem>.nc`` trace when ``p.SAVE_TRACE`` is true
+    - ``<fit_data>/<roi>/<thr>/<coord>/output/fit_<UUID>.csv``
+    - optional ``fit_<UUID>.nc`` trace when ``p.SAVE_TRACE`` is true
 
 Usage:
     python -m qpym2.run_minimal.run_fit
@@ -34,7 +34,8 @@ from qpym2.cfg.point import Point
 from qpym2.run_minimal.utils.output import (
     append_row,
     csv_columns,
-    resolve_output_path,
+    resolve_point_id,
+    resolve_run_outputs,
 )
 from qpym2.run_minimal.utils.params import load_params, resolve_config_dir
 from qpym2.run_minimal.utils.run_utils import (
@@ -100,6 +101,18 @@ def main() -> None:
         seed=p.SEED,
         run=run,
     )
+    point_id = resolve_point_id(p)
+    outputs = resolve_run_outputs(
+        cfg,
+        p,
+        mode="fit",
+        point=point,
+        run=run,
+        prior_width=fit_inputs.prior_width,
+        mkchain_samples=fit_inputs.mkchain_samples,
+    )
+    output_path = outputs.csv_path
+    trace_path = outputs.trace_path
     meta = build_meta(
         run_key=run_key,
         run_type="fit",
@@ -110,9 +123,10 @@ def main() -> None:
         seed=p.SEED,
         run=run,
         ndbd_inj=None,
+        task_id=p.TASK_ID,
+        point_id=point_id,
+        output_uuid=outputs.output_uuid,
     )
-    output_path = resolve_output_path(cfg, run_key, prefix="fit", base_dir=p.params_dir)
-    trace_path = output_path.with_suffix(".nc")
 
     if p.DRY_RUN:
         print(f"[dry-run] config_dir={config_dir} data_root={cfg.paths.data_root}")
@@ -126,13 +140,14 @@ def main() -> None:
         print(f"[dry-run] expected background events={n_expected_bkg:.2f}")
         print(f"[dry-run] input_dir={fit_inputs.input_dir}")
         print(f"[dry-run] data_path={fit_inputs.data_path}")
+        print(f"[dry-run] output_dir={outputs.output_dir}")
         print(f"[dry-run] output={output_path}")
         print(f"[dry-run] save_trace={p.SAVE_TRACE} trace={trace_path}")
         print(comps[["integral", "prior"]].to_string())
         return
 
     if p.RESUME and output_path.is_file() and output_path.stat().st_size > 0:
-        if not p.SAVE_TRACE or trace_path.is_file():
+        if not p.SAVE_TRACE or (trace_path is not None and trace_path.is_file()):
             print(f"[fit] cached -> {output_path}")
             return
 
@@ -151,7 +166,7 @@ def main() -> None:
     output_path.unlink(missing_ok=True)
     append_row(row, output_path, columns)
 
-    if p.SAVE_TRACE:
+    if p.SAVE_TRACE and trace_path is not None:
         trace_path.unlink(missing_ok=True)
         az.to_netcdf(trace, str(trace_path))
         print(f"[fit] trace -> {trace_path}")

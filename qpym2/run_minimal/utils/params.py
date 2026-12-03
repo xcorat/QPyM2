@@ -26,6 +26,12 @@ REQUIRED_PARAMS = (
     "BLINDED",
     "PRIOR_WIDTH",
     "MKCHAIN_SAMPLES",
+    "STUDY_NAME",
+    "STUDY_DIR",
+    "POINT_ID",
+    "TASK_ID",
+    "OUTPUT_DIR",
+    "OUTPUT_CSV",
     "SEED",
     "CHAINS",
     "DRAWS",
@@ -74,9 +80,7 @@ def load_params(
     raw = os.environ.get(env_var)
     selected = raw if raw else default_path
     if selected is None:
-        raise ValueError(
-            f"No params file selected. Set {env_var} or pass default_path=..."
-        )
+        raise ValueError(f"No params file selected. Set {env_var} or pass default_path=...")
 
     path = Path(selected).expanduser()
     if not path.is_absolute():
@@ -85,9 +89,7 @@ def load_params(
         raise FileNotFoundError(f"Params file not found: {path}")
 
     values = runpy.run_path(str(path))
-    p = SimpleNamespace(
-        **{key: value for key, value in values.items() if not key.startswith("__")}
-    )
+    p = SimpleNamespace(**{key: value for key, value in values.items() if not key.startswith("__")})
     p.params_path = path
     p.params_dir = path.parent
     return validate_params(p)

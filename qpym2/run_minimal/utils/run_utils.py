@@ -80,9 +80,7 @@ def fit_point(
     upp34 = float(row.get("ndbd_upp34", float("nan")))
     width = upp34 - mode
     row["pull"] = (
-        float((mode - injected) / width)
-        if np.isfinite(width) and abs(width) > 1e-12
-        else 0.0
+        float((mode - injected) / width) if np.isfinite(width) and abs(width) > 1e-12 else 0.0
     )
     row["elapsed_s"] = float(time.perf_counter() - started)
     return row, trace
@@ -136,10 +134,16 @@ def build_meta(
     seed: int,
     run: Any,
     ndbd_inj: Optional[float] = 0.0,
+    task_id: Optional[Any] = None,
+    point_id: str = "nominal",
+    output_uuid: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Build the per-row metadata shared by all fits in one run."""
     meta: Dict[str, Any] = {
         "run_key": run_key,
+        "task_id": task_id,
+        "point_id": point_id,
+        "output_uuid": output_uuid,
         "type_": run_type,
         "model_key": model_key,
         "co_cut": str(point.co_cut),
