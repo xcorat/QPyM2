@@ -13,7 +13,8 @@ A task-specific file should normally start with::
 
 and then override only the values that differ.  Output CSVs and traces are
 written next to the selected params file (that file's directory), so no output
-path needs to be configured here.
+path needs to be configured here.  Input generation writes HDF5 files under
+``cfg.paths.fit_data``.
 """
 
 # Config tiers
@@ -29,6 +30,7 @@ MODEL_KEY = "tech_note_200"
 CO_CUT = "gamma10_v150"
 NDBD_CUTOFF = "u1740"
 CO_SHIFT = 0.0
+CO_SHIFTS = None  # None -> [CO_SHIFT]; used by run_create_inputs
 NDBD_SHIFT = 0.0
 SKIP_ROI = None
 BLINDED = False
@@ -65,4 +67,5 @@ SAVE_TRACE = True
 
 # Shared output controls
 RESUME = True
+OVERWRITE = False
 DRY_RUN = False

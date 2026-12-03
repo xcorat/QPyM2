@@ -20,6 +20,7 @@ REQUIRED_PARAMS = (
     "CO_CUT",
     "NDBD_CUTOFF",
     "CO_SHIFT",
+    "CO_SHIFTS",
     "NDBD_SHIFT",
     "SKIP_ROI",
     "BLINDED",
@@ -44,6 +45,7 @@ REQUIRED_PARAMS = (
     "SAVE_VALIDATION_SUMMARY",
     "SAVE_TRACE",
     "RESUME",
+    "OVERWRITE",
     "DRY_RUN",
 )
 
